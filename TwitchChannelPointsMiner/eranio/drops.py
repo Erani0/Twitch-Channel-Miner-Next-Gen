@@ -174,12 +174,11 @@ class DropView:
         self.link_url = None
 
     def link_free(self):
-        """Needs no game account: only badges or emotes, or the link leads to Twitch itself."""
         if twitch_own_link(self.link_url):
             return True
         types = set()
         for drop in self.drops:
-            types |= drop.reward_types
+            types |= set(getattr(drop, "reward_types", None) or ())
         return bool(types) and types <= LINK_FREE_TYPES
 
     @property

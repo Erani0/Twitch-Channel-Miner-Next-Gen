@@ -10,7 +10,7 @@ from random import randrange
 import requests
 from millify import millify as package_millify
 
-from TwitchChannelPointsMiner.constants import GITHUB_LATEST_RELEASE_API, USER_AGENTS
+from TwitchChannelPointsMiner.constants import GITHUB_VERSION_FILE_URL, USER_AGENTS
 
 
 def millify(input, precision=2):
@@ -384,16 +384,18 @@ def check_versions():
         current_version = "0.0.0"
     try:
         response = requests.get(
-            GITHUB_LATEST_RELEASE_API,
+            GITHUB_VERSION_FILE_URL,
             headers={
-                "Accept": "application/vnd.github+json",
+                "Accept": "text/plain",
                 "User-Agent": f"Twitch-Channel-Points-Miner/{current_version}",
             },
             timeout=(5, 15),
         )
         response.raise_for_status()
-        tag_name = response.json().get("tag_name")
-        github_version = tag_name.removeprefix("v") if isinstance(tag_name, str) else ""
+        version_match = re.search(
+            r"""^__version__\s*=\s*["']([^"']+)["']""", response.text, re.MULTILINE
+        )
+        github_version = version_match.group(1) if version_match else ""
         if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+].*)?", github_version) is None:
             github_version = "0.0.0"
     except Exception:

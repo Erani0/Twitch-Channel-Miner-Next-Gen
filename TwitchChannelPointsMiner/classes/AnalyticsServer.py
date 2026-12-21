@@ -700,7 +700,7 @@ def index(refresh=5, days_ago=7, log_poll_interval=5, miner_instance=None):
         currentVersion=__version__,
         latestVersion=latest_version,
         updateInstructions=getattr(Settings, "update_instructions", None),
-        updateReleaseUrl=f"{GITHUB_REPOSITORY_URL}/releases/latest",
+        updateReleaseUrl=GITHUB_REPOSITORY_URL,
         showUpdateBanner=(
             latest_version is not None and dismissed_version != latest_version
         ),

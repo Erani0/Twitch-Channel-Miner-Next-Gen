@@ -730,7 +730,10 @@ class MinuteWatchedSelector:
         def _is_drop_stream(index):
             return (
                 index in discovered_tiers
-                or hooks.drops_condition(streamers_snapshot[index]) is True
+                or (
+                    hooks.drops_condition(streamers_snapshot[index]) is True
+                    and eranio_drops.drop_wanted(streamers_snapshot[index])
+                )
                 or eranio_drops.quest_stream(streamers_snapshot[index])
             )
 

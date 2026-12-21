@@ -119,6 +119,32 @@ def initial_category_refresh_at(now, refresh_seconds):
     return now + min(refresh_seconds, FIRST_CATEGORY_REFRESH_SECONDS)
 
 
+CATALOG_WAIT_SECONDS = 10 * 60
+EMPTY_REFRESH_RETRY_SECONDS = 60
+EMPTY_REFRESH_RETRIES = 3
+
+
+def campaigns_known(twitch):
+    return bool(
+        getattr(twitch, "twitchdrops_app_campaigns", None)
+        or getattr(twitch, "active_drop_campaigns", None)
+    )
+
+
+def category_refresh_waits_for_catalog(now, started_at, known):
+    """The first search needs the campaign catalog; it waits for it, at most
+    CATALOG_WAIT_SECONDS after the main loop started."""
+    return not known and now - started_at < CATALOG_WAIT_SECONDS
+
+
+def empty_refresh_retry_at(now, active_categories, known, attempts):
+    """A search that found no active category although campaigns exist is made
+    again soon (a few times), not after the full interval."""
+    if active_categories == 0 and known and attempts < EMPTY_REFRESH_RETRIES:
+        return now + EMPTY_REFRESH_RETRY_SECONDS
+    return None
+
+
 def _migrate_analytics_data(path):
     try:
         return migrate_analytics_directory(path)
@@ -662,6 +688,7 @@ def _recent_drop_progress(snapshot, now=None):
 
 class TwitchChannelPointsMiner:
     __slots__ = [
+        "last_category_refresh_active",
         "username",
         "workers_stopping",
         "workers_stopped",
@@ -1956,6 +1983,8 @@ class TwitchChannelPointsMiner:
                     + max((upcoming_drop_start - utc_now()).total_seconds(), 0)
                     + 5,
                 )
+            loop_started = time.time()
+            empty_retries = 0
             while self.running and self.twitch.running:
                 if self.__wait_for_next_pass():
                     break
@@ -1995,7 +2024,13 @@ class TwitchChannelPointsMiner:
                         (categories or self._wildcard_pass_on())
                         and next_category_refresh_at is not None
                         and time.time() >= next_category_refresh_at
+                        and not category_refresh_waits_for_catalog(
+                            time.time(),
+                            loop_started,
+                            campaigns_known(self.twitch),
+                        )
                     ):
+                        self.last_category_refresh_active = None
                         # Reschedule even if the refresh fails, so a failing refresh
                         # waits for its next slot instead of retrying every pass.
                         try:
@@ -2028,6 +2063,17 @@ class TwitchChannelPointsMiner:
                                 + effective_category_refresh_seconds
                                 + random.randint(20, 5 * 60)
                             )
+                            retry_at = empty_refresh_retry_at(
+                                time.time(),
+                                getattr(self, "last_category_refresh_active", None),
+                                campaigns_known(self.twitch),
+                                empty_retries,
+                            )
+                            if retry_at is not None:
+                                empty_retries += 1
+                                next_category_refresh_at = retry_at
+                            elif getattr(self, "last_category_refresh_active", None):
+                                empty_retries = 0
                             upcoming_drop_start = self.twitch.next_upcoming_drop_start()
                             if upcoming_drop_start is not None:
                                 next_category_refresh_at = min(
@@ -3868,6 +3914,7 @@ class TwitchChannelPointsMiner:
                 else f"{unique_wildcard_discovered} wildcard streamer(s) discovered"
             )
         )
+        self.last_category_refresh_active = len(eligible_categories)
         logger.log(
             category_log_level,
             f"Category refresh complete: {len(eligible_categories)} active categories, "

@@ -90,6 +90,7 @@ TwitchChannelPointsMiner/eranio/daily_reports.py
 TwitchChannelPointsMiner/eranio/daily_summary.py
 TwitchChannelPointsMiner/eranio/dashboard.py
 TwitchChannelPointsMiner/eranio/db_backup.py
+TwitchChannelPointsMiner/eranio/drop_archive.py
 TwitchChannelPointsMiner/eranio/drops.py
 TwitchChannelPointsMiner/eranio/drops_claimed.py
 TwitchChannelPointsMiner/eranio/export.py

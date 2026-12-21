@@ -678,6 +678,7 @@ function progressBar(current, required) {
 var DROPS_PAGE = 25;
 var ACTIVE_FILTERS = [
     ['collect', 'Einsammelbar'],
+    ['started', 'Angefangen'],
     ['claimed', 'Abgeholt'],
     ['needlink', 'Braucht Spielkonto'],
     ['all', 'Alle']
@@ -720,6 +721,21 @@ var dropsUi = {
 
 function campaignKey(campaign) {
     return campaign.id || (campaign.spiel + '|' + campaign.kampagne);
+}
+
+function campaignRestMinutes(campaign) {
+    var progress = campaignProgress(campaign);
+    if (campaign.tages_drop || progress.done <= 0 || (progress.total > 0 && progress.claimed === progress.total)) return null;
+    var rest = 0;
+    (campaign.drops || []).forEach(function (drop) {
+        if (drop.abgeholt) return;
+        rest += Math.max(0, (drop.minuten_noetig || 0) - (drop.minuten_aktuell || 0));
+    });
+    return rest;
+}
+
+function campaignStarted(campaign) {
+    return campaignRestMinutes(campaign) !== null;
 }
 
 function campaignFilterGroup(campaign) {
@@ -789,6 +805,9 @@ function buildDropsSkeleton(root) {
     var updated = el('p', 'drops-updated');
     updated.id = 'drops-updated';
     root.appendChild(updated);
+    var linkChecked = el('p', 'drops-updated');
+    linkChecked.id = 'drops-links-checked';
+    root.appendChild(linkChecked);
 
     var active = el('div', 'box drops-block');
     var activeHead = el('div', 'drops-block-head');
@@ -853,6 +872,7 @@ function renderDrops(data) {
     dropsUi.data = data || {};
     if (root.dataset.ready !== '1') buildDropsSkeleton(root);
     document.getElementById('drops-updated').textContent = dropsUi.data.aktualisiert ? 'Aktualisiert ' + dropsUi.data.aktualisiert : '';
+    document.getElementById('drops-links-checked').textContent = dropsUi.data.konten_geprueft ? 'Spielkonten zuletzt geprüft: ' + dropsUi.data.konten_geprueft : 'Spielkonten noch nicht geprüft';
     fillActiveCampaigns();
     fillHistory();
 }
@@ -868,8 +888,11 @@ function fillActiveCampaigns() {
         if (ra !== rb) return ra - rb;
         return (Date.parse(a.ende_utc) || 8.64e15) - (Date.parse(b.ende_utc) || 8.64e15);
     });
-    var counts = {all: campaigns.length, collect: 0, claimed: 0, needlink: 0};
-    campaigns.forEach(function (campaign) { counts[campaignFilterGroup(campaign)] += 1; });
+    var counts = {all: campaigns.length, collect: 0, started: 0, claimed: 0, needlink: 0};
+    campaigns.forEach(function (campaign) {
+        counts[campaignFilterGroup(campaign)] += 1;
+        if (campaignStarted(campaign)) counts.started += 1;
+    });
     var chips = document.getElementById('drops-active-chips');
     chips.textContent = '';
     chips.appendChild(filterChips(ACTIVE_FILTERS, counts, dropsUi.filter, function (value) {
@@ -888,7 +911,9 @@ function fillActiveCampaigns() {
         list.appendChild(warnBox);
     }
     var shown = campaigns.filter(function (campaign) {
-        if (dropsUi.filter !== 'all' && campaignFilterGroup(campaign) !== dropsUi.filter) return false;
+        if (dropsUi.filter === 'started') {
+            if (!campaignStarted(campaign)) return false;
+        } else if (dropsUi.filter !== 'all' && campaignFilterGroup(campaign) !== dropsUi.filter) return false;
         return matchesSearch(campaign.spiel + ' ' + campaign.kampagne, dropsUi.search);
     });
     if (campaigns.length === 0) {
@@ -1018,6 +1043,8 @@ function campaignRow(campaign, isCurrent) {
     if (campaign.abo_hinweis) line.appendChild(badge(campaign.abo_hinweis, 'is-warn'));
     else if (campaign.abo_noetig) line.appendChild(badge('Sub nötig', 'is-warn'));
     if (campaign.konto_verbunden === 'nein') line.appendChild(badge('Konto verknüpfen', 'is-warn'));
+    var restMinutes = campaignRestMinutes(campaign);
+    if (restMinutes !== null) line.appendChild(badge('Angefangen: noch ' + restMinutes + ' Min.' + (campaign.endet ? ', endet ' + campaign.endet : ''), 'is-now'));
     if (campaign.tages_drop) line.appendChild(badge('Täglich', 'is-cyan'));
     else if (campaign.taeglich) line.appendChild(badge('Täglicher Drop', 'is-cyan'));
     if (campaign.creator_quest) line.appendChild(badge('Creator-Quest', 'is-cyan'));
@@ -1070,6 +1097,7 @@ function campaignDetails(campaign) {
             meta.appendChild(badge('Abgeholt', ''));
         } else {
             meta.appendChild(el('span', '', drop.minuten_aktuell + ' of ' + drop.minuten_noetig + ' min'));
+            if (drop.tage) meta.appendChild(badge(drop.tage, 'is-cyan'));
             if (drop.abo_noetig) meta.appendChild(badge(drop.abos && drop.abos > 1 ? drop.abos + ' Subs nötig, auch verschenkt' : 'Sub nötig', 'is-warn'));
         }
         body.appendChild(meta);

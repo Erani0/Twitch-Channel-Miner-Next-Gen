@@ -87,6 +87,10 @@ class QuestDrop:
         self.has_preconditions_met = False if waiting else True
         self.start_at = None
         self.badge = False
+        self.day_text = None
+        self.repeat_times = 1
+        self.repeat_done = 0
+        self.goal_today = False
 
 
 class Quest:
@@ -97,6 +101,7 @@ class Quest:
         self.channels = {}
         self.category_slugs = []
         self.claimable = []
+        self.grants = {}
         self.game = None
         self.end_at = None
         self.repeating = False
@@ -138,6 +143,7 @@ class State:
         self.details = {}
         self.last_refresh = 0
         self.claim_tries = {}
+        self.claimed = set()
         self.added = set()
         self.adding = False
         self.adding_lock = threading.Lock()
@@ -211,6 +217,7 @@ def build_quests(inventory, details, now):
             )
             if status == "CLAIMABLE":
                 quest.claimable.append(group_id)
+                quest.grants[group_id] = grants
                 waiting = True
             if waiting and not claimed:
                 until = next_at if next_at is not None and next_at > now else expires
@@ -236,6 +243,25 @@ def build_quests(inventory, details, now):
                 for source in (group, detail)
                 for r in source.get("rewards") or []
             )
+            if kind == "WATCH" and times > 1:
+                quest_drop.repeat_times = times
+                quest_drop.repeat_done = min(grants, times)
+                quest_drop.goal_today = bool(
+                    not claimed
+                    and minutes
+                    and (
+                        status == "CLAIMABLE"
+                        or watched >= minutes
+                        or (next_at is not None and next_at > now)
+                    )
+                )
+                if claimed:
+                    quest_drop.day_text = f"Alle {times} Tage erledigt"
+                else:
+                    granted_today = next_at is not None and next_at > now
+                    current = min(max(grants if granted_today else grants + 1, 1), times)
+                    state = ", heute erledigt" if quest_drop.goal_today else ""
+                    quest_drop.day_text = f"Tag {current} von {times}{state}"
             quest.drops.append(quest_drop)
             if kind == "WATCH":
                 for channel in criteria.get("channels") or []:
@@ -330,6 +356,39 @@ def refresh(twitch, now=None):
     _claim(twitch, quests, current)
 
 
+def _claim_key(quest, group_id):
+    return f"questclaim|{quest.id}|{group_id}|{quest.grants.get(group_id, 0)}"
+
+
+def _already_claimed(key):
+    if key in STATE.claimed:
+        return True
+    try:
+        from TwitchChannelPointsMiner.eranio import analytics_store
+
+        db = analytics_store.STATE.db
+        if db is not None:
+            row = db.reader().execute(
+                "SELECT 1 FROM eranio_notify_sent WHERE schluessel = ?", (key,)
+            ).fetchone()
+            return row is not None
+    except Exception:
+        pass
+    return False
+
+
+def _remember_claimed(key, now):
+    STATE.claimed.add(key)
+    try:
+        from TwitchChannelPointsMiner.eranio import analytics_store
+
+        db = analytics_store.STATE.db
+        if db is not None:
+            db.notify_claim(key, "questclaim", now)
+    except Exception:
+        logger.debug("Quests: Abholung nicht gemerkt", exc_info=True)
+
+
 def _claim(twitch, quests, now):
     gql = getattr(twitch, "gql", None)
     login = getattr(twitch, "twitch_login", None)
@@ -342,14 +401,45 @@ def _claim(twitch, quests, now):
     for quest in quests.values():
         for group_id in quest.claimable:
             key = f"{quest.id}#{group_id}"
+            claim_key = _claim_key(quest, group_id)
+            if _already_claimed(claim_key):
+                continue
             if now - STATE.claim_tries.get(key, 0) < CLAIM_RETRY_SECONDS:
                 continue
             STATE.claim_tries[key] = now
             try:
-                gql.claim_drop_rewards(f"{user_id}#{quest.id}#{group_id}")
-                logger.info("Quest %s: Belohnung abgeholt", quest.name)
+                response = gql.claim_drop_rewards(f"{user_id}#{quest.id}#{group_id}")
             except Exception:
                 logger.debug("Quests: Abholen fehlgeschlagen", exc_info=True)
+                continue
+            status = getattr(response, "status", None)
+            if status not in ("ELIGIBLE_FOR_ALL", "DROP_INSTANCE_ALREADY_CLAIMED"):
+                logger.debug("Quests: Abholen von %s nicht angenommen (%s)", quest.name, status)
+                continue
+            _remember_claimed(claim_key, now)
+            if status == "ELIGIBLE_FOR_ALL":
+                logger.info("Quest %s: Belohnung abgeholt", quest.name)
+                _keep_claimed(quest, group_id, now)
+
+
+def _keep_claimed(quest, group_id, now):
+    try:
+        from TwitchChannelPointsMiner.eranio import drops_claimed
+
+        drop = next((d for d in quest.drops if d.id == group_id), None)
+        name = getattr(drop, "benefit", None) or getattr(drop, "name", None)
+        game = (quest.game or {}).get("displayName") if isinstance(quest.game, dict) else None
+        drops_claimed.record(
+            f"{quest.id}#{group_id}#{quest.grants.get(group_id, 0)}",
+            name=name,
+            benefits=[name] if name else None,
+            campaign=quest.name,
+            campaign_id=quest.id,
+            game=game,
+            now=now,
+        )
+    except Exception:
+        logger.debug("Quests: Abholung nicht dauerhaft notiert", exc_info=True)
 
 
 def patch_views(views, options=None):

@@ -173,6 +173,39 @@ SCHEMA = (
     CREATE INDEX IF NOT EXISTS eranio_drops_claimed_zeit ON eranio_drops_claimed (zeit)
     """,
     """
+    CREATE TABLE IF NOT EXISTS eranio_drops_backfilled (
+        kampagne_id TEXT NOT NULL,
+        drop_id TEXT NOT NULL,
+        name TEXT,
+        spiel TEXT,
+        ist_abzeichen INTEGER NOT NULL DEFAULT 0,
+        zeit REAL NOT NULL,
+        zeit_genau INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (kampagne_id, drop_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS eranio_drop_campaigns (
+        kampagne_id TEXT PRIMARY KEY,
+        spiel TEXT,
+        spiel_id TEXT,
+        name TEXT,
+        start REAL,
+        ende REAL,
+        status TEXT,
+        ist_quest INTEGER NOT NULL DEFAULT 0,
+        anzahl_drops INTEGER NOT NULL DEFAULT 0,
+        belohnungen TEXT NOT NULL DEFAULT '[]',
+        braucht_konto INTEGER,
+        kanaele INTEGER NOT NULL DEFAULT 0,
+        erstes_sehen REAL NOT NULL,
+        letztes_sehen REAL NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS eranio_drop_campaigns_spiel ON eranio_drop_campaigns (spiel, start)
+    """,
+    """
     CREATE TABLE IF NOT EXISTS eranio_daily_report (
         day TEXT NOT NULL,
         streamer TEXT NOT NULL,
@@ -727,6 +760,78 @@ class AnalyticsDB:
                 (str(campaign_id or ""), str(drop_id), name, game, 1 if is_badge else 0, float(when)),
             )
             return cursor.rowcount > 0
+
+    def claimed_drop_ids(self):
+        """Drop ids already kept for good, from either table."""
+
+        reader = self.reader()
+        found = set()
+        for table in ("eranio_drops_claimed", "eranio_drops_backfilled"):
+            found.update(row[0] for row in reader.execute(f"SELECT drop_id FROM {table}"))
+        return found
+
+    def claimed_near(self, name, when, window=86400.0):
+        """True when a drop of this name was kept within ``window`` seconds of ``when``."""
+
+        row = self.reader().execute(
+            "SELECT 1 FROM eranio_drops_claimed WHERE name = ? AND zeit BETWEEN ? AND ? "
+            "UNION ALL SELECT 1 FROM eranio_drops_backfilled WHERE name = ? AND zeit BETWEEN ? AND ? LIMIT 1",
+            (name, when - window, when + window, name, when - window, when + window),
+        ).fetchone()
+        return row is not None
+
+    def drop_backfilled(self, campaign_id, drop_id, name, game, is_badge, when, exact):
+        """True when the drop was new; its time is Twitch's (``exact``) or the first sight."""
+
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO eranio_drops_backfilled "
+                "(kampagne_id, drop_id, name, spiel, ist_abzeichen, zeit, zeit_genau) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (str(campaign_id or ""), str(drop_id), name, game, 1 if is_badge else 0,
+                 float(when), 1 if exact else 0),
+            )
+            return cursor.rowcount > 0
+
+    def campaign_seen(self, row, now):
+        """Keeps one campaign for good: first sight stays, the rest is refreshed."""
+
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO eranio_drop_campaigns (kampagne_id, spiel, spiel_id, name, start, ende, "
+                "status, ist_quest, anzahl_drops, belohnungen, braucht_konto, kanaele, "
+                "erstes_sehen, letztes_sehen) "
+                "VALUES (:id, :game, :game_id, :name, :start, :end, :status, :quest, :drops, "
+                ":rewards, :account, :channels, :now, :now) "
+                "ON CONFLICT(kampagne_id) DO UPDATE SET "
+                "spiel = COALESCE(excluded.spiel, spiel), "
+                "spiel_id = COALESCE(excluded.spiel_id, spiel_id), "
+                "name = COALESCE(excluded.name, name), "
+                "start = COALESCE(excluded.start, start), "
+                "ende = COALESCE(excluded.ende, ende), "
+                "status = excluded.status, "
+                "ist_quest = excluded.ist_quest, "
+                "anzahl_drops = MAX(excluded.anzahl_drops, anzahl_drops), "
+                "belohnungen = CASE WHEN excluded.anzahl_drops >= anzahl_drops THEN excluded.belohnungen ELSE belohnungen END, "
+                "braucht_konto = COALESCE(excluded.braucht_konto, braucht_konto), "
+                "kanaele = MAX(excluded.kanaele, kanaele), "
+                "letztes_sehen = excluded.letztes_sehen",
+                {**row, "now": float(now)},
+            )
+
+    def campaigns_of_game(self, game):
+        rows = self.reader().execute(
+            "SELECT * FROM eranio_drop_campaigns WHERE spiel = ? ORDER BY start", (game,)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def campaign_games(self):
+        return [
+            row[0]
+            for row in self.reader().execute(
+                "SELECT DISTINCT spiel FROM eranio_drop_campaigns WHERE spiel IS NOT NULL ORDER BY spiel"
+            )
+        ]
 
     def drops_claimed_between(self, low, high):
         """Rows ``(name, spiel, ist_abzeichen)`` credited in ``[low, high)`` (epoch seconds)."""

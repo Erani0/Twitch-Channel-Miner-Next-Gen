@@ -149,6 +149,7 @@ class DropView:
         self.game_name = name or "Unbekannt"
         self.game_slug = game.get("slug") or slugify(self.game_name)
         self.game_image = game.get("boxArtURL") or game.get("boxArtUrl")
+        self.game_id = str(game["id"]) if game.get("id") not in (None, "") else None
         self.id = str(campaign.id)
         self.name = campaign.name
         self.end_at = campaign.end_at
@@ -289,6 +290,7 @@ CREATOR_OFF_STATUS = "Creator-Quest ausgeschaltet"
 UNREACHABLE_STATUS = "nicht mehr schaffbar (Restzeit kürzer als nötige Watchtime)"
 UNLINKED_OFF_STATUS = "aus: Spielkonto nicht verbunden"
 LINKS_SECONDS = 30 * 60
+LINKS_RETRY_SECONDS = 2 * 60
 CHANNEL_NAMES_SHOWN = 8
 
 
@@ -335,8 +337,6 @@ def write_options(options):
 
 def always_collected(view, options):
     names = (options or {}).get("always_games") or []
-    if not names:
-        return False
     texts = (
         slugify(getattr(view, "game_name", "")),
         slugify(getattr(view, "name", "")),
@@ -793,6 +793,11 @@ class DropFile:
                 "einstellungen": write_options(settings.get("options") or {}),
                 "hinweise_selbstkontrolle": selfcheck.warnings_for_file(),
                 "jetzt": active,
+                "konten_geprueft": (
+                    local_text(datetime.utcfromtimestamp(STATE.links_checked_at))
+                    if STATE.links_checked_at
+                    else None
+                ),
                 "spiele": [
                     self._game_entry(name, settings, entries) for name in games_seen
                 ],
@@ -912,6 +917,7 @@ class DropFile:
                     "abo_noetig": d.requires_subscription,
                     "abos": getattr(d, "subs_required", 0) or 0,
                     "abgeholt": d.is_claimed,
+                    "tage": getattr(d, "day_text", None),
                 }
                 for d in view.drops
             ],
@@ -962,7 +968,9 @@ class State:
         self.sticky_yielded = False
         self.links = None
         self.link_urls = {}
-        self.links_at = 0.0
+        self.links_at = None
+        self.links_force = False
+        self.links_checked_at = None
         self.lock = threading.RLock()
 
 
@@ -1008,13 +1016,15 @@ def remember(campaign):
 
 def fetch_links(twitch, now):
     options = (STATE.settings or {}).get("options") or {}
-    if not options.get("linked_only"):
+    forced = STATE.links_force
+    if not options.get("linked_only") and not forced:
         return
-    if STATE.links is not None and now - STATE.links_at < LINKS_SECONDS:
+    if not forced and STATE.links_at is not None and now - STATE.links_at < LINKS_SECONDS:
         return
     gql = getattr(twitch, "gql", None)
     if gql is None:
         return
+    STATE.links_force = False
     STATE.links_at = now
     try:
         answer = gql.post_gql_request_raw(
@@ -1037,7 +1047,9 @@ def fetch_links(twitch, now):
         logger.warning(
             "Drops: Kontoverbindungen bei Twitch nicht lesbar, Filter vorerst aus"
         )
+        STATE.links_at = now - LINKS_SECONDS + LINKS_RETRY_SECONDS
         return
+    STATE.links_checked_at = now
     links = {}
     urls = {}
     for campaign in campaigns:
@@ -1053,7 +1065,17 @@ def fetch_links(twitch, now):
             sum(links.values()),
             len(links),
         )
+    changed = [cid for cid, linked in links.items() if linked and (STATE.links or {}).get(cid) is False]
+    if changed:
+        logger.info("Drops: %s Kampagne(n) jetzt mit verbundenem Konto", len(changed))
     STATE.links = links
+    STATE.dirty = True
+
+
+def request_links_check():
+    """The next published pass asks Twitch about the game accounts again."""
+    STATE.links_force = True
+    return True
 
 
 def _link_states(twitch):
@@ -1552,6 +1574,15 @@ def _current(views, streamers):
     return None
 
 
+def _archive(views):
+    try:
+        from TwitchChannelPointsMiner.eranio import drop_archive
+
+        drop_archive.observe_views(views)
+    except Exception:
+        logger.debug("Kampagnen-Archiv nicht fortgeschrieben", exc_info=True)
+
+
 def _publish(twitch, campaigns, streamers, now):
     quests.refresh(twitch, now)
     selfcheck.fetch(twitch, now)
@@ -1559,6 +1590,7 @@ def _publish(twitch, campaigns, streamers, now):
         with STATE.lock:
             STATE.settings = STATE.file.read_settings()
             STATE.dirty = True
+            STATE.links_force = True
     fetch_links(twitch, now)
     with STATE.lock:
         now_utc = utc_now()
@@ -1577,6 +1609,7 @@ def _publish(twitch, campaigns, streamers, now):
         ordered = DropFile.ordered(views, settings)
         ranked = DropFile.rank(views, settings)
         STATE.views = views
+        _archive(views)
         STATE.rank_ids = [v.id for v in ranked]
         STATE.position = {cid: index for index, cid in enumerate(STATE.rank_ids)}
         STATE.all_ids = {v.id for v in views}
@@ -1645,6 +1678,18 @@ def streamer_rank(streamer):
 
 def allows_watch(streamer):
     if not STATE.configured or not STATE.views or not is_drop_discovered(streamer):
+        return True
+    matched = matched_ids(streamer)
+    if not matched:
+        return True
+    return any(i in STATE.position for i in matched)
+
+
+def drop_wanted(streamer):
+    """False when every campaign of the channel's game is off (switched off or a
+    game account that is not linked while only linked ones count): the channel
+    may still run for points or streak, but it holds no Drops place."""
+    if not STATE.configured or not STATE.views:
         return True
     matched = matched_ids(streamer)
     if not matched:
@@ -1845,5 +1890,6 @@ def apply_editor(payload):
         if STATE.configured and STATE.file is not None:
             STATE.settings = STATE.file.read_settings()
             STATE.dirty = True
+            STATE.links_force = True
     logger.info("Drop-Reihenfolge auf der Einstellungsseite gespeichert.")
     return editor_view()

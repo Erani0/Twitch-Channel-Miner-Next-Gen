@@ -19273,6 +19273,12 @@ class Twitch(object):
                     with self.prompt_claim_pass_lock:
                         self.claim_all_drops_from_inventory()
                     awards_inventory = getattr(_drop_inventory_state, "inventory", None)
+                    try:
+                        from TwitchChannelPointsMiner.eranio import drop_archive
+
+                        drop_archive.observe_inventory(awards_inventory)
+                    except Exception:
+                        logger.debug("Vergebene Drops nicht archiviert", exc_info=True)
                     #####################################
 
                     # Expand dashboard campaigns together with exact campaigns

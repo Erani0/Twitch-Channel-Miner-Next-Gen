@@ -917,6 +917,17 @@
                 switchField(creator, 'Creator-Quests sammeln', 'Quests, die nur auf einem bestimmten Kanal zählen (z. B. lacy, zarbex). Der Miner schaut den Kanal auch ohne Follow. Aus: Sie stehen nur als Hinweis in der Liste.'),
                 switchField(auto, 'Innerhalb eines Spiels automatisch ordnen', 'Tägliche Drops und Quests zuerst, danach die kürzeste Watchtime. Aus: deine Reihenfolge der Kampagnen gilt genau so.'),
                 switchField(linked, 'Nur Kampagnen mit verbundenem Spielkonto', 'Der Miner fragt alle 30 Minuten bei Twitch nach, bei welchen Spielen dein Konto verbunden ist. Alles andere bleibt aus, außer den Spielen unter „Immer sammeln“. Kampagnen, die nur Abzeichen oder Emotes vergeben, zählen immer als abholbar, sie brauchen kein Spielkonto.'),
+                el('div', { class: 'settings-actions' }, [
+                    el('button', { type: 'button', class: 'button', id: 'drops-links-check', text: 'Spielkonten jetzt prüfen', onclick: function (event) {
+                        var button = event.currentTarget;
+                        button.disabled = true;
+                        api('POST', '/settings/api/drops/links', {}).then(function () {
+                            toast('Die Spielkonten werden jetzt bei Twitch abgefragt.');
+                        }).catch(function (error) { toast(error.message, true); }).then(function () {
+                            setTimeout(function () { button.disabled = false; }, 8000);
+                        });
+                    } })
+                ]),
                 switchField(followed, 'Nur gefolgte Kanäle', 'Keine fremden Kanäle suchen, Drops nur bei Kanälen, denen du folgst. Ausnahme: „Immer sammeln“. Gilt voll nach einem Neustart.'),
                 el('label', { class: 'settings-field' }, [el('span', { text: 'Immer sammeln' }), always, el('small', { class: 'settings-hint', text: 'Spiele oder Kampagnen, durch Komma getrennt. Für sie gelten die beiden Schalter darüber nicht.' })])
             ]),

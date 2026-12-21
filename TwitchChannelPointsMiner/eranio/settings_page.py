@@ -312,6 +312,15 @@ def install(app, server, password, miner_info=None):
             200 if ok else 400,
         )
 
+    def drop_links():
+        denied = require()
+        if denied:
+            return denied
+        from TwitchChannelPointsMiner.eranio import drops
+
+        drops.request_links_check()
+        return json_response({"ok": True})
+
     def drop_list():
         denied = require()
         if denied:
@@ -407,6 +416,12 @@ def install(app, server, password, miner_info=None):
         "eranio_settings_drops",
         drop_list,
         methods=["GET", "POST"],
+    )
+    app.add_url_rule(
+        "/settings/api/drops/links",
+        "eranio_settings_drop_links",
+        drop_links,
+        methods=["POST"],
     )
     app.add_url_rule("/settings", "eranio_settings", page, methods=["GET"])
     app.add_url_rule(

@@ -111,7 +111,14 @@ def record(drop_id, name=None, benefits=None, campaign=None, campaign_id=None, g
     if badge and isinstance(benefits, (list, tuple)):
         label = next((b for b in benefits if isinstance(b, str) and b.strip()), label)
     game = game if isinstance(game, str) and game.strip() and game.lower() != "unknown" else None
-    return db.drop_claimed(campaign_id, drop_id, label, game, badge, when)
+    written = db.drop_claimed(campaign_id, drop_id, label, game, badge, when)
+    try:
+        from TwitchChannelPointsMiner.eranio import drop_archive
+
+        drop_archive.mark_known(drop_id)
+    except Exception:
+        pass
+    return written
 
 
 def install(miner=None):

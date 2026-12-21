@@ -7,6 +7,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 from TwitchChannelPointsMiner.classes.DropBadgeCatalog import badge_match_reason
 from TwitchChannelPointsMiner.classes.entities.Drop import utc_now
@@ -77,11 +78,29 @@ def day_key():
 
 
 BADGE_TYPE = "BADGE"
+LINK_FREE_TYPES = frozenset(["BADGE", "EMOTE"])
 BADGE_WORD = re.compile(r"\bbadges?\b", re.IGNORECASE)
 # Last resort when Twitch gave no reward type and the badge list does not know
 # the campaign: a reward or campaign name that says "badge". Set to False to
 # rely on Twitch's type and the badge list only.
 TITLE_FALLBACK = True
+
+
+def twitch_own_link(url):
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    return host == "twitch.tv" or host.endswith(".twitch.tv")
+
+
+def reward_types(drop):
+    types = set()
+    if getattr(drop, "badge", None) is True:
+        types.add(BADGE_TYPE)
+    edges = getattr(drop, "benefit_edges", None)
+    for edge in edges if isinstance(edges, (list, tuple)) else []:
+        benefit = edge.get("benefit") if isinstance(edge, dict) else None
+        if isinstance(benefit, dict) and benefit.get("distributionType"):
+            types.add(str(benefit["distributionType"]).upper())
+    return types
 
 
 def reward_is_badge(drop):
@@ -116,6 +135,7 @@ class DropInfo:
         self.start_at = getattr(drop, "start_at", None)
         self.image = getattr(drop, "item_art_url", None)
         self.badge = reward_is_badge(drop)
+        self.reward_types = reward_types(drop)
 
 
 class DropView:
@@ -146,6 +166,16 @@ class DropView:
         self.creator_off = False
         self.repeating = any("(repeat " in str(d.name or "") for d in self.drops)
         self.catalog_badge = False
+        self.link_url = None
+
+    def link_free(self):
+        """Needs no game account: only badges or emotes, or the link leads to Twitch itself."""
+        if twitch_own_link(self.link_url):
+            return True
+        types = set()
+        for drop in self.drops:
+            types |= drop.reward_types
+        return bool(types) and types <= LINK_FREE_TYPES
 
     @property
     def is_badge(self):
@@ -250,7 +280,7 @@ DEFAULT_OPTIONS = {
     "urgency_first": True,
     "creator_quests": True,
     "auto_within_game": True,
-    "linked_only": False,
+    "linked_only": True,
     "followed_only": False,
     "always_games": [],
 }
@@ -281,7 +311,7 @@ def read_options(data):
         "urgency_first": as_bool(raw.get("dringlichkeit_zuerst"), True),
         "creator_quests": as_bool(raw.get("creator_quests"), True),
         "auto_within_game": as_bool(raw.get("innerhalb_spiel_automatisch"), True),
-        "linked_only": as_bool(raw.get("nur_verbundene_konten"), False),
+        "linked_only": as_bool(raw.get("nur_verbundene_konten"), True),
         "followed_only": as_bool(raw.get("nur_gefolgte_kanaele"), False),
         "always_games": [
             str(item).strip()
@@ -297,7 +327,7 @@ def write_options(options):
         "dringlichkeit_zuerst": bool(options.get("urgency_first", True)),
         "creator_quests": bool(options.get("creator_quests", True)),
         "innerhalb_spiel_automatisch": bool(options.get("auto_within_game", True)),
-        "nur_verbundene_konten": bool(options.get("linked_only", False)),
+        "nur_verbundene_konten": bool(options.get("linked_only", True)),
         "nur_gefolgte_kanaele": bool(options.get("followed_only", False)),
         "immer_sammeln": list(options.get("always_games") or []),
     }
@@ -324,7 +354,12 @@ def unlinked_off(view, options):
         return False
     if always_collected(view, options):
         return False
-    return getattr(view, "account_connected", None) is not True
+    if getattr(view, "account_connected", None) is True:
+        return False
+    if not getattr(view, "link_url", None):
+        view.link_url = STATE.link_urls.get(str(getattr(view, "id", "")))
+    check = getattr(view, "link_free", None)
+    return not (callable(check) and check())
 
 
 def followed_off(view, options):
@@ -862,6 +897,7 @@ class DropFile:
             "taeglich": view.daily,
             "creator_quest": view.quest_channel,
             "konto_verbunden": connected,
+            "konto_link": view.link_url if view.account_connected is False else None,
             "abzeichen": view.is_badge,
             "art": "Quest" if view.quest else "Drop-Kampagne",
             "spiel_bild": view.game_image,
@@ -925,6 +961,7 @@ class State:
         self.sticky_next_check = 0.0
         self.sticky_yielded = False
         self.links = None
+        self.link_urls = {}
         self.links_at = 0.0
         self.lock = threading.RLock()
 
@@ -986,7 +1023,7 @@ def fetch_links(twitch, now):
                 "operationName": "EranioDropLinks",
                 "query": (
                     "query EranioDropLinks { currentUser { dropCampaigns { id "
-                    "self { isAccountConnected } } } }"
+                    "accountLinkURL self { isAccountConnected } } } }"
                 ),
                 "variables": {},
             },
@@ -1002,10 +1039,14 @@ def fetch_links(twitch, now):
         )
         return
     links = {}
+    urls = {}
     for campaign in campaigns:
         if isinstance(campaign, dict) and campaign.get("id"):
             own = campaign.get("self") or {}
             links[str(campaign["id"])] = own.get("isAccountConnected") is True
+            if campaign.get("accountLinkURL"):
+                urls[str(campaign["id"])] = str(campaign["accountLinkURL"])
+    STATE.link_urls = urls
     if STATE.links is None:
         logger.info(
             "Drops: Kontoverbindungen gelesen, %s von %s Kampagnen mit verbundenem Konto",
@@ -1211,6 +1252,9 @@ def _build_views(twitch, campaigns):
         )
         if memo and memo.view.total_drops < len(view.drops):
             view.total_drops = len(view.drops)
+        view.link_url = STATE.link_urls.get(view.id)
+        if view.account_connected is False and view.link_free():
+            view.account_connected = True
         views.append(view)
     known = {v.id for v in views}
     views.extend(DropView(extra) for extra in quests.extra_campaigns(known))

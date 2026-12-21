@@ -677,12 +677,10 @@ function progressBar(current, required) {
 
 var DROPS_PAGE = 25;
 var ACTIVE_FILTERS = [
-    ['all', 'Alle'],
-    ['running', 'Läuft'],
-    ['waiting', 'Wartet auf Live'],
-    ['action', 'Handlung nötig'],
-    ['daily', 'Heute erledigt'],
-    ['creatoroff', 'Creator-Quests aus']
+    ['collect', 'Einsammelbar'],
+    ['claimed', 'Abgeholt'],
+    ['needlink', 'Braucht Spielkonto'],
+    ['all', 'Alle']
 ];
 var HISTORY_FILTERS = [
     ['all', 'Alle'],
@@ -709,7 +707,7 @@ function storeValue(key, value) {
 
 var dropsUi = {
     data: null,
-    filter: storedValue('dropsFilter', 'all'),
+    filter: storedValue('dropsFilter2', 'collect'),
     search: '',
     activeLimit: DROPS_PAGE,
     open: {},
@@ -722,6 +720,13 @@ var dropsUi = {
 
 function campaignKey(campaign) {
     return campaign.id || (campaign.spiel + '|' + campaign.kampagne);
+}
+
+function campaignFilterGroup(campaign) {
+    if (campaign.konto_verbunden === 'nein') return 'needlink';
+    var progress = campaignProgress(campaign);
+    if (campaign.tages_drop || (progress.total > 0 && progress.claimed === progress.total)) return 'claimed';
+    return 'collect';
 }
 
 function campaignGroup(campaign) {
@@ -863,14 +868,14 @@ function fillActiveCampaigns() {
         if (ra !== rb) return ra - rb;
         return (Date.parse(a.ende_utc) || 8.64e15) - (Date.parse(b.ende_utc) || 8.64e15);
     });
-    var counts = {all: campaigns.length, running: 0, waiting: 0, action: 0, daily: 0, creatoroff: 0};
-    campaigns.forEach(function (campaign) { counts[campaignGroup(campaign)] += 1; });
+    var counts = {all: campaigns.length, collect: 0, claimed: 0, needlink: 0};
+    campaigns.forEach(function (campaign) { counts[campaignFilterGroup(campaign)] += 1; });
     var chips = document.getElementById('drops-active-chips');
     chips.textContent = '';
     chips.appendChild(filterChips(ACTIVE_FILTERS, counts, dropsUi.filter, function (value) {
         dropsUi.filter = value;
         dropsUi.activeLimit = DROPS_PAGE;
-        storeValue('dropsFilter', value);
+        storeValue('dropsFilter2', value);
         fillActiveCampaigns();
     }));
     document.getElementById('drops-active-count').textContent = campaigns.length;
@@ -883,7 +888,7 @@ function fillActiveCampaigns() {
         list.appendChild(warnBox);
     }
     var shown = campaigns.filter(function (campaign) {
-        if (dropsUi.filter !== 'all' && campaignGroup(campaign) !== dropsUi.filter) return false;
+        if (dropsUi.filter !== 'all' && campaignFilterGroup(campaign) !== dropsUi.filter) return false;
         return matchesSearch(campaign.spiel + ' ' + campaign.kampagne, dropsUi.search);
     });
     if (campaigns.length === 0) {
@@ -1046,6 +1051,13 @@ function campaignDetails(campaign) {
     var details = el('div', 'drops-row-details');
     if (campaign.endet) details.appendChild(el('div', 'drop-end', 'Endet ' + campaign.endet + (campaign.offen ? ' · ' + campaign.offen : '')));
     if (campaign.naechster_drop) details.appendChild(el('div', 'drop-end', 'Nächster Drop: ' + campaign.naechster_drop));
+    if (campaign.konto_verbunden === 'nein' && campaign.konto_link && /^https?:\/\//i.test(campaign.konto_link)) {
+        var link = el('a', 'button', 'Spielkonto verknüpfen');
+        link.href = campaign.konto_link;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        details.appendChild(link);
+    }
     if (campaign.kanaele && campaign.kanaele.indexOf('nur ') === 0) details.appendChild(el('div', 'drop-end', 'Kanal: ' + campaign.kanaele.slice(4)));
     var list = el('div', 'drop-items');
     (campaign.drops || []).forEach(function (drop) {

@@ -812,7 +812,7 @@
         var auto = el('input', { type: 'checkbox' });
         auto.checked = options.auto_within_game !== false;
         var linked = el('input', { type: 'checkbox' });
-        linked.checked = options.linked_only === true;
+        linked.checked = options.linked_only !== false;
         var followed = el('input', { type: 'checkbox' });
         followed.checked = options.followed_only === true;
         var always = el('input', { type: 'text', class: 'input', value: (options.always_games || []).join(', '), placeholder: 'z. B. Pokemon Evolutions, Grand Theft Auto VI' });
@@ -916,7 +916,7 @@
                 switchField(urgency, 'Dringendes zuerst, Kurzes vor Langem', 'Bei normalen Drops und Quests kommt zuerst, was knapp wird (wenig Zeit bis zum Ende im Vergleich zur nötigen Watchtime). Kampagnen, die noch sehr lange brauchen, belegen den Platz nicht, solange kürzere warten (alle 30 Minuten neu geprüft). Wirkt nur mit „Abzeichen zuerst“ und „Innerhalb eines Spiels automatisch ordnen“.'),
                 switchField(creator, 'Creator-Quests sammeln', 'Quests, die nur auf einem bestimmten Kanal zählen (z. B. lacy, zarbex). Der Miner schaut den Kanal auch ohne Follow. Aus: Sie stehen nur als Hinweis in der Liste.'),
                 switchField(auto, 'Innerhalb eines Spiels automatisch ordnen', 'Tägliche Drops und Quests zuerst, danach die kürzeste Watchtime. Aus: deine Reihenfolge der Kampagnen gilt genau so.'),
-                switchField(linked, 'Nur Kampagnen mit verbundenem Spielkonto', 'Der Miner fragt alle 30 Minuten bei Twitch nach, bei welchen Spielen dein Konto verbunden ist. Alles andere bleibt aus, außer den Spielen unter „Immer sammeln“.'),
+                switchField(linked, 'Nur Kampagnen mit verbundenem Spielkonto', 'Der Miner fragt alle 30 Minuten bei Twitch nach, bei welchen Spielen dein Konto verbunden ist. Alles andere bleibt aus, außer den Spielen unter „Immer sammeln“. Kampagnen, die nur Abzeichen oder Emotes vergeben, zählen immer als abholbar, sie brauchen kein Spielkonto.'),
                 switchField(followed, 'Nur gefolgte Kanäle', 'Keine fremden Kanäle suchen, Drops nur bei Kanälen, denen du folgst. Ausnahme: „Immer sammeln“. Gilt voll nach einem Neustart.'),
                 el('label', { class: 'settings-field' }, [el('span', { text: 'Immer sammeln' }), always, el('small', { class: 'settings-hint', text: 'Spiele oder Kampagnen, durch Komma getrennt. Für sie gelten die beiden Schalter darüber nicht.' })])
             ]),

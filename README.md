@@ -1,6 +1,6 @@
 # Twitch Channel Miner Next Gen
 
-Version 3.3.21
+Version 3.3.22
 
 Ein Skript, das Streams für dich "ansieht" und dabei Kanalpunkte sammelt. Es wartet, bis ein Streamer live geht, holt den Bonus-Kasten ab, nimmt Raids mit, hält Watch-Streaks, sammelt Drops und kann auf Vorhersagen wetten. Alles lässt sich in einem Dashboard im Browser verfolgen und einstellen.
 

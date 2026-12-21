@@ -110,6 +110,13 @@ logger = logging.getLogger(__name__)
 # With catalog campaigns known, the channel search runs at most this far
 # apart (it asks Twitch about every channel of every campaign game).
 CATALOG_REFRESH_CAP_SECONDS = 15 * 60
+FIRST_CATEGORY_REFRESH_SECONDS = 90
+
+
+def initial_category_refresh_at(now, refresh_seconds):
+    if refresh_seconds <= 0:
+        return None
+    return now + min(refresh_seconds, FIRST_CATEGORY_REFRESH_SECONDS)
 
 
 def _migrate_analytics_data(path):
@@ -1938,12 +1945,8 @@ class TwitchChannelPointsMiner:
                 effective_category_refresh_seconds,
                 bool(categories or self._wildcard_pass_on()),
             )
-            next_category_refresh_at = (
-                time.time()
-                + effective_category_refresh_seconds
-                + random.randint(20, 5 * 60)
-                if effective_category_refresh_seconds > 0
-                else None
+            next_category_refresh_at = initial_category_refresh_at(
+                time.time(), effective_category_refresh_seconds
             )
             upcoming_drop_start = self.twitch.next_upcoming_drop_start()
             if upcoming_drop_start is not None and next_category_refresh_at is not None:

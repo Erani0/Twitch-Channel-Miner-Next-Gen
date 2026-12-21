@@ -169,6 +169,7 @@ def clean_campaign(item):
             if item.get("konto_verbunden") in ("ja", "nein", "unbekannt")
             else "unbekannt"
         ),
+        "konto_link": text_or_none(item.get("konto_link")),
         "pausiert": status.startswith("pausiert"),
         "tages_drop": status.startswith("heute erledigt")
         or bool(item.get("naechster_start")),

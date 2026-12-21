@@ -30,6 +30,7 @@ class State:
         self.waiting_since = {}
         self.reported = {}
         self.seen_awards = None
+        self.known_awards = set()
 
 
 STATE = State()
@@ -204,15 +205,15 @@ def _check_awards(views, now):
     for item in inventory.get("gameEventDrops") or []:
         if isinstance(item, dict) and item.get("id"):
             awards[str(item["id"])] = str(item.get("name") or "")
-    if STATE.seen_awards is None:
-        STATE.seen_awards = set(awards)
-        return
-    known = set()
+    known = STATE.known_awards
     for view in views:
         for drop in view.drops:
             for value in (drop.name, drop.benefit):
                 if value:
                     known.update(part.strip().lower() for part in str(value).split(","))
+    if STATE.seen_awards is None:
+        STATE.seen_awards = set(awards)
+        return
     for award_id, name in awards.items():
         if award_id in STATE.seen_awards:
             continue

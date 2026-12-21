@@ -3,6 +3,7 @@ seconds and prunes old raw rows once a day."""
 
 import logging
 import os
+import sys
 import threading
 import time
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -13,6 +14,7 @@ from TwitchChannelPointsMiner.history import (
     HistoryRefusedError,
     HistoryUnavailableError,
 )
+from TwitchChannelPointsMiner.eranio import db_diagnose
 from TwitchChannelPointsMiner.history import journal as journal_module
 from TwitchChannelPointsMiner.history.backfill import AnalyticsBackfill
 from TwitchChannelPointsMiner.history.importer import JournalImporter
@@ -126,6 +128,7 @@ class HistoryRecorder(threading.Thread):
         """Log the current exception; a repeat within the interval logs one
         DEBUG line without the traceback."""
 
+        self._explain_database_error()
         now = self.monotonic()
         last = self._last_warning.get(message)
         if last is None or now - last >= WARNING_INTERVAL_SECONDS:
@@ -133,6 +136,15 @@ class HistoryRecorder(threading.Thread):
             logger.warning(message, exc_info=True)
         else:
             logger.debug("%s (repeated)", message)
+
+    def _explain_database_error(self):
+        try:
+            error = sys.exc_info()[1]
+            path = getattr(self.store, "path", None)
+            if error is not None and path:
+                db_diagnose.report(path, error)
+        except Exception:
+            pass
 
     def _initialize(self):
         # Under the lock deletes and imports hold, so a refusal is decided

@@ -40,6 +40,8 @@ import threading
 import time
 from contextlib import contextmanager
 
+from TwitchChannelPointsMiner.eranio import db_diagnose
+
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "analytics.sqlite3"
@@ -404,6 +406,7 @@ class AnalyticsDB:
                     caught,
                     attempt + 1,
                 )
+                db_diagnose.report(self.path, caught)
                 time.sleep(0.5)
         self.failed = True
         hook = self.on_failure

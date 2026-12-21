@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="de">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ server_name }}</title>
+    
+    <!-- Favicon -->
+    <link rel="icon" type="image/svg+xml" href="{{url_for('static', filename='favicon.svg')}}">
+
+    <!-- CSS & Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css" rel="stylesheet" integrity="sha512-1ycn6IcaQQ40/MKBW2W4Rhis/DbILU74C1vSrLJxCq57o941Ym01SwNsOMqvEBFlcgUa6xLiPY/NS5R+E6ztJQ==" crossorigin="anonymous" referrerpolicy="no-referrer" />
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/bulma/0.6.1/css/bulma.css" rel="stylesheet" />
+    <link href="{{url_for('static', filename='dashboard.css')}}?v={{asset_version}}" rel="stylesheet" />
+    <link href="{{url_for('static', filename=('dark-theme.css' if dark else 'light-theme.css'))}}?v={{asset_version}}" rel="stylesheet" />
+
+    <!-- External Scripts -->
+    <script src="https://cdn.jsdelivr.net/npm/apexcharts@3.42.0"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jquery@3.5.1/dist/jquery.min.js"></script>
+    <!-- Inline overrides to bypass any browser cache issues -->
+    <style>
+        .streamers-sidebar .tabs {
+            border-right: none !important;
+            display: block !important;
+            width: 100% !important;
+            overflow: visible !important;
+            white-space: normal !important;
+        }
+        .streamers-sidebar .tabs ul {
+            flex-direction: column !important;
+            align-items: stretch !important;
+            display: flex !important;
+            width: 100% !important;
+            border-bottom: none !important;
+        }
+        .streamers-sidebar .tabs li {
+            display: block !important;
+            width: 100% !important;
+            margin: 0 !important;
+        }
+        .streamers-sidebar .tabs a {
+            display: block !important;
+            width: 100% !important;
+            border-bottom: none !important;
+            text-align: left !important;
+            padding: 0.75rem 1.25rem !important;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="update-banner" id="update-banner" style="display: none;">
+        <span id="update-text"></span>
+        <button class="update-dismiss" id="update-dismiss" aria-label="Schließen">&times;</button>
+    </div>
+    <div class="container">
+        
+        <!-- Control Toolbar HUD -->
+        <section class="hud-toolbar">
+            <div class="toolbar-left">
+                {% if not hide_channels %}
+                <!-- Sorting Dropdown -->
+                <div class="dropdown">
+                    <div class="dropdown-trigger">
+                        <button class="button" aria-haspopup="true" aria-controls="dropdown-menu">
+                            <span id="sorting-by">Sortieren nach</span>
+                            <span class="icon is-small">
+                                <i class="fas fa-angle-down" aria-hidden="true"></i>
+                            </span>
+                        </button>
+                    </div>
+                    <div class="dropdown-menu" id="dropdown-menu" role="menu">
+                        <div class="dropdown-content">
+                            <a href="#" class="dropdown-item" onClick="changeSortBy(this); return false;">Name aufsteigend</a>
+                            <a href="#" class="dropdown-item" onClick="changeSortBy(this); return false;">Name absteigend</a>
+                            {% if guest_view.points %}<a href="#" class="dropdown-item" onClick="changeSortBy(this); return false;">Punkte aufsteigend</a>
+                            <a href="#" class="dropdown-item" onClick="changeSortBy(this); return false;">Punkte absteigend</a>{% endif %}
+                            <a href="#" class="dropdown-item" onClick="changeSortBy(this); return false;">Letzte Aktivität aufsteigend</a>
+                            <a href="#" class="dropdown-item" onClick="changeSortBy(this); return false;">Letzte Aktivität absteigend</a>
+                            {% if guest_view.streaks %}<a href="#" class="dropdown-item" onClick="changeSortBy(this); return false;">Streak aufsteigend</a>
+                            <a href="#" class="dropdown-item" onClick="changeSortBy(this); return false;">Streak absteigend</a>{% endif %}
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+                {% if not hide_drops or show_overview %}
+                <div class="view-switch">
+                    <button class="button is-active" id="switch-charts">Diagramme</button>
+                    {% if not hide_drops %}<button class="button" id="switch-drops">Drops</button>{% endif %}
+                    {% if show_overview %}<button class="button" id="switch-overview">Übersicht</button>{% endif %}
+                </div>
+                {% endif %}
+            </div>
+
+            {% if not guest %}
+            <!-- Date Range Controls -->
+            <div class="field is-horizontal" style="margin-bottom: 0;">
+                <div class="field-body">
+                    <div class="field">
+                        <p class="control">
+                            <input class="input is-small" type="date" id="startDate">
+                        </p>
+                    </div>
+                    <div class="field">
+                        <p class="control">
+                            <input class="input is-small" type="date" id="endDate">
+                        </p>
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+
+            <!-- Switch Toggles -->
+            <div class="toolbar-right">
+                {% if settings_enabled %}
+                <a class="button is-small" href="/settings"><span class="icon is-small"><i class="fas fa-cog"></i></span><span>Einstellungen</span></a>
+                {% endif %}
+                {% if show_logs %}
+                <label class="hud-checkbox" id="toggle-log-label">
+                    <input type="checkbox" id="log">
+                    <span>Logs</span>
+                </label>
+                {% endif %}
+                {% if not guest %}
+                <label class="hud-checkbox">
+                    <input type="checkbox" checked id="annotations">
+                    <span>Anmerkungen</span>
+                </label>
+                {% endif %}
+                {% if guest_mode and not guest %}
+                <div class="auth-box" id="auth-box">
+                    <button class="button is-small" id="auth-logout" type="button">Abmelden</button>
+                </div>
+                {% endif %}
+            </div>
+        </section>
+
+        <!-- Now watching -->
+        {% if not hide_channels and not hide_drops %}
+        <section class="box" id="watching-box">
+            <div class="watching-title">Schaut gerade</div>
+            <div id="watching-list" class="watching-list"></div>
+            <div id="watching-note" class="watching-note" style="display: none;"></div>
+        </section>
+        {% endif %}
+
+        <!-- Main HUD Layout Grid -->
+        <div class="hud-layout{% if hide_channels %} is-single{% endif %}">
+            <!-- Left Panel: Streamers List -->
+            {% if not hide_channels %}
+            <aside class="streamers-sidebar" id="streamers-sidebar-panel">
+                <div class="tabs">
+                    <div id="import-banner" style="display:none;font-size:12px;margin:4px 0"></div>
+                    {% if not guest %}
+                    <label style="font-size:12px;display:block;margin:4px 0"><input type="checkbox" id="show-former"> Ehemals gefolgte anzeigen</label>
+                    {% endif %}
+                    <ul id="streamers-list"></ul>
+                </div>
+            </aside>
+            {% endif %}
+
+            <!-- Right Panel: Main Points Chart -->
+            <main class="chart-container mobile-show" id="chart-panel">
+                <div class="chart-heading" id="chart-heading">
+                    <span class="chart-heading-title" id="chart-heading-title">Kanalpunkte</span>
+                    <span class="chart-heading-name" id="chart-heading-name"></span>
+                </div>
+                <div class="box" id="chart" style="padding: 0.30rem;"></div>
+                <div class="chart-note" id="chart-note" style="display: none;"></div>
+                {% if hide_channels %}<div class="chart-login-hint" id="chart-login-hint">Bitte anmelden, um die Kanäle zu sehen.</div>{% endif %}
+            </main>
+        </div>
+
+        {% if not hide_drops %}
+        <!-- Drops -->
+        <section class="drops-section" id="drops-panel">
+            <div id="drops-content"></div>
+        </section>
+        {% endif %}
+
+        {% if show_overview %}
+        <!-- Overview (day and week), only for the signed in owner -->
+        <section class="overview-section" id="overview-panel">
+            <div class="overview-tools">
+                <button class="button is-active" id="overview-day" type="button">Tag</button>
+                <button class="button" id="overview-week" type="button">Woche</button>
+            </div>
+            <div id="overview-content" class="overview-content"></div>
+        </section>
+        {% endif %}
+
+        <!-- Terminal Live Log Output Panel -->
+        {% if show_logs %}
+        <section class="log-section" id="log-panel">
+            <div class="box" id="log-box" style="display: none;">
+                <div class="log-tools">
+                    <button class="button is-small" id="log-pause">
+                        <span class="icon is-small"><i class="fas fa-pause log-pause-icon"></i></span>
+                        <span class="log-pause-label">Pause</span>
+                    </button>
+                    <button class="button is-small" id="log-collapse" type="button">
+                        <span class="icon is-small"><i class="fas fa-chevron-up"></i></span>
+                        <span>Ein-/Ausklappen</span>
+                    </button>
+                </div>
+                <pre id="log-content">In your run.py file set save=True in logger_settings to save logs to a file.&#10;&#13;</pre>
+            </div>
+        </section>
+        {% endif %}
+
+        <footer class="version-footer" id="version-label">{{version_label}}</footer>
+        <footer class="version-footer" style="margin-top:0">Lizenz GPL-3.0. Basiert auf Twitch Channel Points Miner (Tkd-Alex, rdavydov).</footer>
+
+        <!-- Sticky Bottom Tab bar for Mobile Handys -->
+        <nav class="mobile-nav-tabs">
+            <button class="mobile-nav-btn is-active" id="btn-tab-chart" onclick="switchMobileTab('chart', this)">
+                <i class="fas fa-chart-area"></i>
+                <span>Diagramm</span>
+            </button>
+            {% if not hide_channels %}
+            <button class="mobile-nav-btn" id="btn-tab-streamers" onclick="switchMobileTab('streamers', this)">
+                <i class="fas fa-user-friends"></i>
+                <span>Kanäle</span>
+            </button>
+            {% endif %}
+            {% if not hide_drops %}
+            <button class="mobile-nav-btn" id="btn-tab-drops" onclick="switchMobileTab('drops', this)">
+                <i class="fas fa-gift"></i>
+                <span>Drops</span>
+            </button>
+            {% endif %}
+            {% if show_overview %}
+            <button class="mobile-nav-btn" id="btn-tab-overview" onclick="switchMobileTab('overview', this)">
+                <i class="fas fa-chart-pie"></i>
+                <span>Übersicht</span>
+            </button>
+            {% endif %}
+            {% if show_logs %}
+            <button class="mobile-nav-btn" id="btn-tab-logs" onclick="switchMobileTab('logs', this)">
+                <i class="fas fa-terminal"></i>
+                <span>Logs</span>
+            </button>
+            {% endif %}
+        </nav>
+    </div>
+
+    <!-- Initialization and dynamic bindings -->
+    <script type="text/javascript">
+        var designDark = {{ 'true' if dark else 'false' }};
+        var refresh = parseInt("{{ refresh }}");
+        var daysAgo = parseInt("{{ daysAgo }}");
+        var logPollInterval = parseInt("{{ logPollInterval }}");
+        var guestView = {{ guest_view|tojson }};
+        var guestHideChannels = {{ 'true' if hide_channels else 'false' }};
+    </script>
+    <script type="text/javascript" src="{{url_for('static', filename='dashboard.js')}}?v={{asset_version}}"></script>
+</body>
+
+</html>

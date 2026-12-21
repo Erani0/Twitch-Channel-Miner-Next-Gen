@@ -1,0 +1,120 @@
+[tool.black]
+# Refuse to run under any other major version, whose stable style differs.
+# Keep in step with requirements-dev.txt and .pre-commit-config.yaml.
+required-version = "26"
+# The oldest Python in setup.py's python_requires and the CI test matrix.
+target-version = ["py311"]
+# Agent worktrees are full checkouts of the repo but are not in .gitignore.
+extend-exclude = '^/\.claude/'
+
+[tool.mypy]
+# Opt-in type checking: only the modules in `files` are checked and reported.
+# Widen the list one module at a time; see "Type checking" in CONTRIBUTING.md.
+python_version = "3.11"
+files = [
+    "TwitchChannelPointsMiner/config_types.py",
+    "TwitchChannelPointsMiner/config_migration.py",
+    "TwitchChannelPointsMiner/config_editor.py",
+    "TwitchChannelPointsMiner/classes/NotificationError.py",
+    "TwitchChannelPointsMiner/classes/Apprise.py",
+    "TwitchChannelPointsMiner/classes/Discord.py",
+    "TwitchChannelPointsMiner/classes/Email.py",
+    "TwitchChannelPointsMiner/classes/Gotify.py",
+    "TwitchChannelPointsMiner/classes/Matrix.py",
+    "TwitchChannelPointsMiner/classes/Ntfy.py",
+    "TwitchChannelPointsMiner/classes/Pushover.py",
+    "TwitchChannelPointsMiner/classes/Telegram.py",
+    "TwitchChannelPointsMiner/classes/Webhook.py",
+    "TwitchChannelPointsMiner/constants.py",
+    "TwitchChannelPointsMiner/config_requests.py",
+    "TwitchChannelPointsMiner/data_migration.py",
+    "TwitchChannelPointsMiner/logger.py",
+    "TwitchChannelPointsMiner/runner.py",
+    "TwitchChannelPointsMiner/FinishedDropsState.py",
+    "TwitchChannelPointsMiner/WatchStreakCache.py",
+    "TwitchChannelPointsMiner/TwitchChannelPointsMiner.py",
+    "TwitchChannelPointsMiner/utils/__init__.py",
+    "TwitchChannelPointsMiner/utils/AttemptStrategy.py",
+    "TwitchChannelPointsMiner/utils/Utils.py",
+    "TwitchChannelPointsMiner/classes/AnalyticsServer.py",
+    "TwitchChannelPointsMiner/classes/Chat.py",
+    "TwitchChannelPointsMiner/classes/ClientSession.py",
+    "TwitchChannelPointsMiner/classes/CopyOnWriteList.py",
+    "TwitchChannelPointsMiner/classes/DropBadgeCatalog.py",
+    "TwitchChannelPointsMiner/classes/Exceptions.py",
+    "TwitchChannelPointsMiner/classes/HttpSession.py",
+    "TwitchChannelPointsMiner/classes/MinuteWatchedSelector.py",
+    "TwitchChannelPointsMiner/classes/SavedDropMarks.py",
+    "TwitchChannelPointsMiner/classes/Settings.py",
+    "TwitchChannelPointsMiner/classes/StreamSegmentWatcher.py",
+    "TwitchChannelPointsMiner/classes/TwitchDropsApp.py",
+    "TwitchChannelPointsMiner/classes/TwitchLogin.py",
+    "TwitchChannelPointsMiner/classes/TwitchWebSocket.py",
+    "TwitchChannelPointsMiner/classes/WebSocketsPool.py",
+    "TwitchChannelPointsMiner/classes/gql/__init__.py",
+    "TwitchChannelPointsMiner/classes/gql/Errors.py",
+    "TwitchChannelPointsMiner/classes/gql/Integration.py",
+    "TwitchChannelPointsMiner/classes/gql/data/__init__.py",
+    "TwitchChannelPointsMiner/classes/gql/data/Parser.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/__init__.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/BroadcastSettings.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/ChannelFollows.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/ChannelPointsContext.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/Drops.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/Error.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/Games.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/GetIdFromLogin.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/ModView.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/Pagination.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/PlaybackAccessToken.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/Predictions.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/RewardList.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/Stream.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/StreamLiveStatus.py",
+    "TwitchChannelPointsMiner/classes/gql/data/response/VideoPlayerStreamInfoOverlayChannel.py",
+    "TwitchChannelPointsMiner/classes/entities/Bet.py",
+    "TwitchChannelPointsMiner/classes/entities/Campaign.py",
+    "TwitchChannelPointsMiner/classes/entities/ChannelBanStatus.py",
+    "TwitchChannelPointsMiner/classes/entities/CommunityGoal.py",
+    "TwitchChannelPointsMiner/classes/entities/Drop.py",
+    "TwitchChannelPointsMiner/classes/entities/EventPrediction.py",
+    "TwitchChannelPointsMiner/classes/entities/Message.py",
+    "TwitchChannelPointsMiner/classes/entities/PubsubTopic.py",
+    "TwitchChannelPointsMiner/classes/entities/Raid.py",
+    "TwitchChannelPointsMiner/classes/entities/Stream.py",
+    "TwitchChannelPointsMiner/classes/entities/Streamer.py",
+    "TwitchChannelPointsMiner/history/__init__.py",
+    "TwitchChannelPointsMiner/history/backfill.py",
+    "TwitchChannelPointsMiner/history/importer.py",
+    "TwitchChannelPointsMiner/history/journal.py",
+    "TwitchChannelPointsMiner/history/recorder.py",
+    "TwitchChannelPointsMiner/history/store.py",
+    "TwitchChannelPointsMiner/history/web.py",
+]
+# Other package modules they import are analysed for types, not reported.
+follow_imports = "silent"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+# Third-party packages without type information that the package imports.
+[[tool.mypy.overrides]]
+module = [
+    "apprise",
+    "apprise.*",
+    "colorama",
+    "colorama.*",
+    "dateutil",
+    "dateutil.*",
+    "irc",
+    "irc.*",
+    "millify",
+    "millify.*",
+    "pytz",
+    "pytz.*",
+    "requests",
+    "requests.*",
+    "waitress",
+    "waitress.*",
+]
+ignore_missing_imports = true

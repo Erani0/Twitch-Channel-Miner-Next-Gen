@@ -1,0 +1,159 @@
+/* Helles Design (Einstellung design = light), gleiche Variablen wie dark-theme.css */
+:root {
+    --bg-primary: #f2f4f8;
+    --bg-secondary: #ffffff;
+    --bg-card: #eef1f6;
+    --accent: #006a45; /* Mint */
+    --accent-glow: rgba(0, 106, 69, 0.15);
+    --accent-cyan: #00668f; /* Cyan */
+    --accent-cyan-glow: rgba(0, 240, 255, 0.15);
+    --accent-orange: #9a4a00;
+    --text-primary: #1d2233;
+    --text-muted: #4b5168;
+    --danger: #b3261e;
+    --bar-track: #7f869e;
+    --border-color: #d3d8e4;
+    --border-active: #006a45;
+    --font-header: 'Rajdhani', 'Inter', sans-serif;
+    --font-body: 'Inter', sans-serif;
+}
+
+body {
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+}
+
+a {
+    color: var(--text-primary);
+    transition: all 0.2s ease;
+}
+
+a:hover {
+    color: var(--accent);
+}
+
+/* Bulma overrides for premium appearance */
+.box {
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    box-shadow: 0 2px 10px rgba(30, 40, 70, 0.08);
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.box:hover {
+    border-color: rgba(0, 106, 69, 0.4);
+    box-shadow: 0 2px 14px rgba(0, 106, 69, 0.1);
+}
+
+/* Tabs list custom HUD style */
+.tabs {
+    border-right: 1px solid var(--border-color);
+}
+
+.tabs ul {
+    border-bottom: none;
+}
+
+.tabs a {
+    color: var(--text-muted);
+    border-bottom: none;
+    padding: 0.75rem 1.25rem;
+    font-family: var(--font-header);
+    font-weight: 600;
+    font-size: 1.1rem;
+    letter-spacing: 0.5px;
+    border-left: 2px solid transparent;
+    transition: all 0.25s ease;
+}
+
+.tabs li.is-active a {
+    color: var(--accent);
+    background-color: rgba(0, 106, 69, 0.07);
+    border-left: 2px solid var(--accent);
+    border-bottom-style: none;
+}
+
+.tabs a:hover {
+    color: var(--text-primary);
+    background-color: rgba(0, 0, 0, 0.03);
+    border-left: 2px solid var(--border-color);
+}
+
+/* Logs console styling */
+#log-box {
+    background-color: #101420 !important;
+    border: 1px solid #d3d8e4;
+    box-shadow: none;
+}
+
+#log-content {
+    color: #a3e635; /* Terminal green */
+    background-color: transparent;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 0.85rem;
+    line-height: 1.5;
+}
+
+/* Dropdown and buttons */
+.button {
+    background-color: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    font-family: var(--font-header);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    transition: all 0.2s ease;
+}
+
+.button:hover {
+    background-color: var(--bg-card);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.dropdown-content {
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    box-shadow: 0 8px 16px rgba(30, 40, 70, 0.18);
+}
+
+.dropdown-item {
+    color: var(--text-muted);
+    font-family: var(--font-header);
+    font-weight: 600;
+    transition: all 0.2s ease;
+}
+
+.dropdown-item:hover {
+    background-color: rgba(0, 0, 0, 0.04);
+    color: var(--accent);
+}
+
+/* Inputs styling */
+.input {
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    transition: all 0.2s ease;
+}
+
+.input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 0.125em var(--accent-glow);
+}
+/* Bereiche, die im dunklen Design feste Farben haben */
+.mobile-nav-tabs {
+    background: rgba(255, 255, 255, 0.94) !important;
+}
+
+.hud-modal-backdrop {
+    background: rgba(30, 40, 70, 0.45) !important;
+}
+
+.apexcharts-tooltip {
+    box-shadow: 0 4px 16px rgba(30, 40, 70, 0.2) !important;
+}

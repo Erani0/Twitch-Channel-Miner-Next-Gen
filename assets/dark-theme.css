@@ -1,0 +1,169 @@
+body, .dropdown *, .input {
+    background: #343E59;
+    color: #fff;
+}
+a {
+    color: #fff;
+}
+a:hover {
+    color: #f9826c;
+}
+.box {
+    background-color: #2B2D3E;
+}
+.tabs a {
+    border-bottom-color: #dbdbdb;
+    color: #fff;
+    border-bottom-style: none;
+}
+.tabs li.is-active a {
+    border-bottom-color: #f9826c;
+    color: #fff;
+    border-bottom-style: solid;
+}
+.tabs a:hover {
+    border-bottom-color: #dbdbdb;
+    color: #dbdbdb;
+    border-bottom-style: solid;
+}
+.tabs ul{
+    margin-bottom: 5px;
+    border-bottom-style: none;
+}
+.checkbox:hover{
+    color: #f9826c;
+}
+#log-content {
+    color: #fff;
+    background-color: #2B2D3E;
+}
+
+.now-watching-box {
+    color: #fff;
+    background-color: #2B2D3E;
+}
+
+.now-watching-box a {
+    color: #f9826c;
+}
+
+#drops-box .title {
+    color: #fff;
+}
+
+#drops-category-title {
+    color: rgba(255, 255, 255, 0.82);
+}
+
+#config-panel .title {
+    color: #fff;
+}
+
+#config-panel .config-empty,
+#config-panel .config-reload-note,
+#config-panel .config-help {
+    color: rgba(255, 255, 255, 0.72);
+}
+
+#config-panel .config-item {
+    border-color: rgba(255, 255, 255, 0.18);
+}
+
+#config-panel .label,
+#config-panel summary,
+#config-panel .checkbox {
+    color: #fff;
+}
+
+#config-panel .config-item-name,
+#config-panel .config-item strong {
+    color: #fff;
+}
+
+#config-panel .input::placeholder {
+    color: rgba(255, 255, 255, 0.58);
+    opacity: 1;
+}
+
+#config-panel .event-capsule:not(.is-link) {
+    border-color: rgba(255, 255, 255, 0.28);
+    color: rgba(255, 255, 255, 0.82);
+    background: rgba(52, 62, 89, 0.72);
+}
+
+#config-panel .event-capsules {
+    border-color: rgba(255, 255, 255, 0.18);
+}
+
+body .drop-row {
+    background: rgba(52, 62, 89, 0.35);
+}
+
+.analytics-modal-card {
+    background: #2b2d3e;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+}
+
+.analytics-modal-title {
+    color: #fff;
+}
+
+.analytics-modal-message {
+    color: rgba(255, 255, 255, 0.82);
+}
+
+.analytics-modal-note {
+    color: rgba(255, 255, 255, 0.78);
+    background: rgba(52, 62, 89, 0.72);
+}
+
+/* style.css loads after this file, so these rules are one class more
+   specific than the ones they override there. */
+.streamer-settings-modal .streamer-settings-card {
+    background: #2b2d3e;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+}
+
+.streamer-settings-modal .analytics-modal-title,
+.streamer-settings-modal .label,
+.streamer-settings-modal .checkbox,
+.streamer-settings-modal .streamer-settings-section legend {
+    color: #fff;
+}
+
+.streamer-settings-modal .config-help,
+.streamer-settings-modal .streamer-settings-grid .help {
+    color: rgba(255, 255, 255, 0.72);
+}
+
+.streamer-settings-modal .streamer-settings-section {
+    border-color: rgba(255, 255, 255, 0.18);
+}
+
+.streamer-settings-modal .input::placeholder {
+    color: rgba(255, 255, 255, 0.58);
+    opacity: 1;
+}
+
+.streamer-settings-modal .streamer-settings-error {
+    color: #ffb3c1;
+    background: rgba(204, 15, 53, 0.22);
+}
+
+.streamer-settings-modal .streamer-settings-note {
+    color: #ffe08a;
+    background: rgba(255, 224, 138, 0.14);
+}
+
+/* Bulma's disabled box is light gray, under which the dark theme's white
+   placeholder can't be read. */
+.streamer-settings-modal .input[disabled],
+.streamer-settings-modal .select select[disabled] {
+    color: rgba(255, 255, 255, 0.5);
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.12);
+}
+
+.streamer-settings-modal .input[disabled]::placeholder {
+    color: rgba(255, 255, 255, 0.42);
+}

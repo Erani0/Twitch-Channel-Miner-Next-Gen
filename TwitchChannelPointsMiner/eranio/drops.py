@@ -174,6 +174,8 @@ class DropView:
         self.link_url = None
 
     def link_free(self):
+        if self.quest or any(isinstance(d, quests.QuestDrop) for d in self.drops):
+            return True
         if twitch_own_link(self.link_url):
             return True
         types = set()

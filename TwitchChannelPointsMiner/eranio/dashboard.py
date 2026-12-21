@@ -216,6 +216,7 @@ def drops_overview():
     ended = []
     current = None
     updated = None
+    checked = None
     images = {}
     hints = []
     if isinstance(data, dict):
@@ -238,6 +239,7 @@ def drops_overview():
                 campaigns.append(campaign)
         ended.sort(key=lambda r: r["ende_utc"] or "", reverse=True)
         updated = text_or_none(data.get("aktualisiert"))
+        checked = text_or_none(data.get("konten_geprueft"))
         raw_current = data.get("jetzt")
         if isinstance(raw_current, dict):
             current = {
@@ -252,6 +254,7 @@ def drops_overview():
         "kampagnen": campaigns,
         "jetzt": current,
         "aktualisiert": updated,
+        "konten_geprueft": checked,
         "hinweise": hints,
         "verlauf": history,
     }

@@ -652,18 +652,24 @@ function badge(text, kind) {
     return el('span', 'hud-badge ' + (kind || ''), text);
 }
 
-function remainingText(endUtc) {
+function remainingSpan(endUtc) {
     if (!endUtc) return '';
     var end = Date.parse(endUtc);
     if (isNaN(end)) return '';
     var seconds = Math.floor((end - Date.now()) / 1000);
-    if (seconds <= 0) return 'ended';
+    if (seconds <= 0) return null;
     var days = Math.floor(seconds / 86400);
     var hours = Math.floor((seconds % 86400) / 3600);
     var minutes = Math.floor((seconds % 3600) / 60);
-    if (days > 0) return days + 'd ' + hours + 'h left';
-    if (hours > 0) return hours + 'h ' + minutes + 'm left';
-    return minutes + 'm left';
+    if (days > 0) return days + ' T. ' + hours + ' Std.';
+    if (hours > 0) return hours + ' Std. ' + minutes + ' Min.';
+    return minutes + ' Min.';
+}
+
+function remainingText(endUtc) {
+    var span = remainingSpan(endUtc);
+    if (span === null) return 'beendet';
+    return span ? 'noch ' + span : '';
 }
 
 function progressBar(current, required) {
@@ -740,6 +746,7 @@ function campaignStarted(campaign) {
 
 function campaignFilterGroup(campaign) {
     if (campaign.konto_verbunden === 'nein') return 'needlink';
+    if (campaign.status === 'nichts per Zuschauen machbar' || campaign.status === 'nur mit Abo') return 'other';
     var progress = campaignProgress(campaign);
     if (campaign.tages_drop || (progress.total > 0 && progress.claimed === progress.total)) return 'claimed';
     return 'collect';
@@ -888,7 +895,7 @@ function fillActiveCampaigns() {
         if (ra !== rb) return ra - rb;
         return (Date.parse(a.ende_utc) || 8.64e15) - (Date.parse(b.ende_utc) || 8.64e15);
     });
-    var counts = {all: campaigns.length, collect: 0, started: 0, claimed: 0, needlink: 0};
+    var counts = {all: campaigns.length, collect: 0, started: 0, claimed: 0, needlink: 0, other: 0};
     campaigns.forEach(function (campaign) {
         counts[campaignFilterGroup(campaign)] += 1;
         if (campaignStarted(campaign)) counts.started += 1;
@@ -933,7 +940,7 @@ function fillActiveCampaigns() {
         }
     });
     if (games.length > dropsUi.activeLimit) {
-        var more = el('button', 'button drops-more', 'Mehr anzeigen (' + (games.length - dropsUi.activeLimit) + ' left)');
+        var more = el('button', 'button drops-more', 'Mehr anzeigen (' + (games.length - dropsUi.activeLimit) + ' weitere)');
         more.type = 'button';
         more.addEventListener('click', function () {
             dropsUi.activeLimit += DROPS_PAGE;
@@ -988,22 +995,25 @@ function gameRow(game, current) {
     var main = el('div', 'drops-row-main');
     var line = el('div', 'drops-row-line');
     line.appendChild(el('span', 'drops-row-game', game.name));
-    line.appendChild(badge(game.campaigns.length + ' campaigns', 'is-cyan'));
+    line.appendChild(badge(game.campaigns.length + ' Kampagnen', 'is-cyan'));
     if (hasCurrent) line.appendChild(badge('Schaut', ''));
     main.appendChild(line);
     var parts = [];
-    if (counts.running) parts.push(counts.running + ' running');
-    if (counts.waiting) parts.push(counts.waiting + ' waiting for live');
-    if (counts.action) parts.push(counts.action + ' need action');
-    if (counts.daily) parts.push(counts.daily + ' done today');
+    if (counts.running) parts.push(counts.running + ' laufen');
+    if (counts.waiting) parts.push(counts.waiting + ' warten auf Live');
+    if (counts.action) parts.push(counts.action + ' brauchen Handlung');
+    if (counts.daily) parts.push(counts.daily + ' heute erledigt');
     main.appendChild(el('div', 'drops-row-campaign', parts.join(' · ')));
     main.appendChild(progressBar(done, needed));
     head.appendChild(main);
     var side = el('div', 'drops-row-side');
     side.appendChild(el('span', 'drops-status is-' + group, lead.status));
     var facts = [];
-    if (total) facts.push(claimed + '/' + total + ' drops');
-    if (soonest !== null) facts.push('first ends ' + remainingText(new Date(soonest).toISOString()));
+    if (total) facts.push(claimed + '/' + total + ' Drops');
+    if (soonest !== null) {
+        var firstSpan = remainingSpan(new Date(soonest).toISOString());
+        if (firstSpan) facts.push('erste endet in ' + firstSpan);
+    }
     side.appendChild(el('span', 'drops-row-facts', facts.join(' · ')));
     head.appendChild(side);
     head.appendChild(el('i', 'fas fa-chevron-down drops-chevron'));
@@ -1057,10 +1067,10 @@ function campaignRow(campaign, isCurrent) {
     var side = el('div', 'drops-row-side');
     side.appendChild(el('span', 'drops-status is-' + group, campaign.status));
     var facts = [];
-    if (progress.total) facts.push(progress.claimed + '/' + progress.total + ' drops');
+    if (progress.total) facts.push(progress.claimed + '/' + progress.total + ' Drops');
     var left = remainingText(campaign.ende_utc);
     if (left) facts.push(left);
-    if (campaign.naechster_start) facts.push('next ' + campaign.naechster_start);
+    if (campaign.naechster_start) facts.push('nächster Start ' + campaign.naechster_start);
     side.appendChild(el('span', 'drops-row-facts', facts.join(' · ')));
     head.appendChild(side);
     head.appendChild(el('i', 'fas fa-chevron-down drops-chevron'));
@@ -1124,7 +1134,7 @@ function historyRows(history) {
         rows.push({kind: 'expired', image: item.item_art_url, title: item.benefit || item.item_name || 'Drop', game: item.category, campaign: item.campaign, date: item.datetime, time: historyTime(item.datetime, item.x)});
     });
     (history.kampagnen || []).forEach(function (item) {
-        var detail = item.drops_gesamt ? item.drops_abgeholt + ' of ' + item.drops_gesamt + ' drops claimed' : '';
+        var detail = item.drops_gesamt ? item.drops_abgeholt + ' von ' + item.drops_gesamt + ' Drops abgeholt' : '';
         rows.push({kind: 'ended', completed: item.abgeschlossen, image: item.spiel_bild, title: item.kampagne, game: item.spiel, campaign: detail, date: item.endet, time: Date.parse(item.ende_utc) || 0});
     });
     rows.sort(function (a, b) { return b.time - a.time; });
@@ -1181,7 +1191,7 @@ function fillHistory() {
         table.appendChild(line);
     });
     if (shown.length > dropsUi.historyLimit) {
-        var more = el('button', 'button drops-more', 'Mehr anzeigen (' + (shown.length - dropsUi.historyLimit) + ' left)');
+        var more = el('button', 'button drops-more', 'Mehr anzeigen (' + (shown.length - dropsUi.historyLimit) + ' weitere)');
         more.type = 'button';
         more.addEventListener('click', function () {
             dropsUi.historyLimit += DROPS_PAGE;

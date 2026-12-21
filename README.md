@@ -73,4 +73,4 @@ Prozentsatz, Höchsteinsatz, Verzögerung und weitere Werte werden auf der Einst
 
 GPL-3.0, siehe `LICENSE`.
 
-Dieses Projekt basiert auf dem Twitch Channel Points Miner von Tkd-Alex, rdavydov und zarmstrong (GPL-3.0). Die Lizenz bleibt GPL-3.0, siehe `LICENSE`.
+Ursprünglich basierend auf dem Twitch Channel Points Miner (GPL-3.0).

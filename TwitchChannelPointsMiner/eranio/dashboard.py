@@ -152,6 +152,7 @@ def clean_campaign(item):
         "spiel_bild": game_image(item.get("spiel"), item.get("spiel_bild")),
         "kampagne": text_or_none(item.get("kampagne")) or "",
         "aktiv": item.get("aktiv") is not False,
+        "vorrang": item.get("vorrang") is True,
         "status": status,
         "endet": text_or_none(item.get("endet")),
         "ende_utc": text_or_none(item.get("ende_utc")),
@@ -229,10 +230,17 @@ def drops_overview():
             if text
         ]
         images = drop_image_index(data.get("kampagnen") or [])
+        priority_games = {
+            str(g.get("spiel"))
+            for g in data.get("spiele") or []
+            if isinstance(g, dict) and g.get("spiel") and g.get("vorrang") is True
+        }
         for item in data.get("kampagnen") or []:
             campaign = clean_campaign(item)
             if campaign is None:
                 continue
+            if campaign["spiel"] in priority_games:
+                campaign["vorrang"] = True
             if campaign_has_ended(campaign):
                 ended.append(ended_campaign_row(campaign))
             else:

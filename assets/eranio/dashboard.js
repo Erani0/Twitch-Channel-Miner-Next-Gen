@@ -1058,6 +1058,7 @@ function campaignRow(campaign, isCurrent) {
     if (campaign.tages_drop) line.appendChild(badge('Täglich', 'is-cyan'));
     else if (campaign.taeglich) line.appendChild(badge('Täglicher Drop', 'is-cyan'));
     if (campaign.creator_quest) line.appendChild(badge('Creator-Quest', 'is-cyan'));
+    if (campaign.vorrang && campaign.aktiv) line.appendChild(badge('VORRANG', 'is-now'));
     if (!campaign.aktiv) line.appendChild(badge('Aus', 'is-muted'));
     main.appendChild(line);
     main.appendChild(el('div', 'drops-row-campaign', campaign.kampagne));

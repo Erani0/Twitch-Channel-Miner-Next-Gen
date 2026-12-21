@@ -825,6 +825,9 @@
             var active = el('input', { type: 'checkbox', 'data-campaign': campaign.id });
             active.checked = campaign.aktiv !== false;
             active.addEventListener('change', changed);
+            var priority = el('input', { type: 'checkbox', 'data-priority': campaign.id });
+            priority.checked = campaign.vorrang === true;
+            priority.addEventListener('change', changed);
             var tags = [];
             if (campaign.taeglich) { tags.push(el('span', { class: 'settings-badge is-source', text: 'täglich' })); }
             if (campaign.creator_quest) { tags.push(el('span', { class: 'settings-badge is-source', text: 'Creator-Quest' })); }
@@ -837,6 +840,7 @@
                     el('div', { class: 'drop-order-tags' }, tags),
                     el('small', { class: 'settings-hint', text: [campaign.status, campaign.naechster_drop, campaign.kanaele && campaign.kanaele.indexOf('nur ') === 0 ? 'Kanal: ' + campaign.kanaele.slice(4) : null].filter(Boolean).join(' · ') })
                 ]),
+                el('label', { class: 'settings-field is-check drop-order-switch', title: 'Vorrang: wird vor allem anderen ganz zu Ende gearbeitet' }, [priority, el('span', { text: 'Vorrang' })]),
                 el('label', { class: 'settings-field is-check drop-order-switch' }, [active]),
                 el('div', { class: 'drop-order-move' + (auto.checked ? ' is-hidden' : '') }, [
                     el('button', { class: 'button is-small', type: 'button', title: 'Nach oben', text: '↑', onclick: function (event) { shift(event.target.closest('li'), -1, changed); } }),
@@ -850,6 +854,9 @@
             var activeGame = el('input', { type: 'checkbox', 'data-game': game.name });
             activeGame.checked = game.active !== false;
             activeGame.addEventListener('change', changed);
+            var priorityGame = el('input', { type: 'checkbox', 'data-game-priority': game.name });
+            priorityGame.checked = game.priority === true;
+            priorityGame.addEventListener('change', changed);
             var campaigns = el('ul', { class: 'drop-order-campaigns' }, game.campaigns.map(campaignItem));
             sortable(campaigns, 'drop-order-campaign', changed);
             var running = game.campaigns.some(function (campaign) { return isCurrentEntry(campaign, data.jetzt); });
@@ -864,6 +871,7 @@
                     el('span', { class: 'drop-order-handle', title: 'Ziehen zum Verschieben' }, [el('i', { class: 'fas fa-grip-vertical' })]),
                     el('span', { class: 'drop-order-game-name', text: game.name }),
                     running ? el('span', { class: 'settings-badge is-live', text: 'läuft jetzt' }) : null,
+                    el('label', { class: 'settings-field is-check drop-order-switch', title: 'Vorrang: alle aktiven Kampagnen dieses Spiels werden vor allem anderen ganz zu Ende gearbeitet' }, [priorityGame, el('span', { text: 'Vorrang' })]),
                     el('label', { class: 'settings-field is-check drop-order-switch' }, [activeGame]),
                     el('div', { class: 'drop-order-move' }, [
                         el('button', { class: 'button is-small', type: 'button', title: 'Nach oben', text: '↑', onclick: function (event) { shift(event.target.closest('.drop-order-game'), -1, changed); } }),
@@ -889,16 +897,20 @@
             var order = [];
             var active = {};
             var gamesActive = {};
+            var priority = {};
+            var gamesPriority = {};
             gameList.querySelectorAll('.drop-order-game').forEach(function (gameNode) {
                 var box = gameNode.querySelector('[data-game]');
                 gamesActive[box.getAttribute('data-game')] = box.checked;
+                gamesPriority[box.getAttribute('data-game')] = gameNode.querySelector('[data-game-priority]').checked;
                 gameNode.querySelectorAll('.drop-order-campaign').forEach(function (node) {
                     var id = node.getAttribute('data-id');
                     order.push(id);
                     active[id] = node.querySelector('[data-campaign]').checked;
+                    priority[id] = node.querySelector('[data-priority]').checked;
                 });
             });
-            return { order: order, active: active, games_active: gamesActive, options: {
+            return { order: order, active: active, priority: priority, games_active: gamesActive, games_priority: gamesPriority, options: {
                 badges_first: badges.checked, urgency_first: urgency.checked, creator_quests: creator.checked, auto_within_game: auto.checked,
                 linked_only: linked.checked, followed_only: followed.checked,
                 always_games: always.value.split(',').map(function (part) { return part.trim(); }).filter(function (part) { return part; })

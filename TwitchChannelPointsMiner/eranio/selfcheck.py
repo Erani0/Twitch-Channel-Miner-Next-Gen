@@ -65,7 +65,12 @@ def warnings_for_file(now=None):
     now = time.time() if now is None else now
     with STATE.lock:
         recent = [w for w in STATE.warnings if now - w[0] < KEEP_SECONDS]
-    return [f"{_local(ts)} {text}" for ts, text in recent[-FILE_LIMIT:]][::-1]
+    lines = []
+    for ts, text in reversed(recent):
+        line = f"{_local(ts)} {text}"
+        if line not in lines:
+            lines.append(line)
+    return lines[:FILE_LIMIT]
 
 
 def is_blocked(campaign_id, now=None):
@@ -117,7 +122,7 @@ def _check_stall(views, statuses, pick, now):
     STATE.blocked[campaign_id] = now + BLOCK_SECONDS
     STATE.pick = None
     warn(
-        f"{view.game_name} | {view.name}: seit {int((now - STATE.pick_since) // 60)} Min. "
+        f"{view.game_name} | {_name_of(view)}: seit {int((now - STATE.pick_since) // 60)} Min. "
         f"auf {login} keine Minuten bei Twitch, wird 2 Std. übersprungen",
         now,
         key=f"stall:{campaign_id}",
@@ -137,8 +142,29 @@ def _online_slugs(streamers, slugify):
     return slugs
 
 
+def _online_logins(streamers):
+    logins = set()
+    for streamer in streamers or []:
+        if getattr(streamer, "is_online", False) is True:
+            name = str(getattr(streamer, "username", "") or "").lower()
+            if name:
+                logins.add(name)
+    try:
+        from TwitchChannelPointsMiner.eranio import channel_watch
+
+        logins |= {str(x).lower() for x in channel_watch.live_logins(None)}
+    except Exception:
+        pass
+    return logins
+
+
+def _name_of(view):
+    return getattr(view, "display_name", None) or view.name
+
+
 def _check_no_channel(ranked, statuses, streamers, slugify, now):
     online = _online_slugs(streamers, slugify)
+    online_logins = _online_logins(streamers)
     for view in ranked[:5]:
         if statuses.get(view.id) != "gerade kein Live-Kanal":
             STATE.waiting_since.pop(view.id, None)
@@ -147,11 +173,24 @@ def _check_no_channel(ranked, statuses, streamers, slugify, now):
         if now - since < NO_CHANNEL_SECONDS:
             continue
         slugs = {view.game_slug} | set(getattr(view, "quest_slugs", []) or [])
-        if view.quest_channel or not (slugs & online):
+        if view.quest_channel:
             continue
+        if getattr(view, "channels", None):
+            allowed = {
+                str(x).lower() for x in getattr(view, "channel_logins", None) or []
+            }
+            if not (allowed & online_logins):
+                continue
+        elif not (slugs & online):
+            continue
+        reason = (
+            "ein erlaubter Kanal live ist"
+            if getattr(view, "channels", None)
+            else "in der Kategorie Kanäle live sind"
+        )
         warn(
-            f"{view.game_name} | {view.name}: seit {int((now - since) // 3600)} Std. ohne "
-            "Drop-Kanal, obwohl in der Kategorie Kanäle live sind",
+            f"{view.game_name} | {_name_of(view)}: seit {int((now - since) // 3600)} Std. ohne "
+            f"Drop-Kanal, obwohl {reason}",
             now,
             key=f"nochannel:{view.id}",
         )

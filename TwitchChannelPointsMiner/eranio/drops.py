@@ -31,6 +31,7 @@ HINT = [
     "Die Reihenfolge in 'kampagnen' ist die Arbeitsreihenfolge: was oben steht, wird zuerst abgearbeitet. Zum Umsortieren einen Eintrag einfach nach oben oder unten verschieben.",
     "abzeichen_zuerst (unter 'einstellungen', Standard true): Reihenfolge der Gruppen: 1. Abzeichen eines Spiels, 2. normale Drops, 3. Quests (auch mit Abzeichen als Belohnung), 4. Spielkonto nicht verbunden. Innerhalb dieser Gruppen gilt deine Reihenfolge. Auf false = nur deine Reihenfolge.",
     "dringlichkeit_zuerst (unter 'einstellungen', Standard true): In den Gruppen 2 und 3 kommt zuerst, was knapp wird (kleiner Puffer zwischen Restzeit bis zum Ende und nötigen Minuten); Kampagnen mit mehr als 240 Restminuten gehen hinter kürzere und geben ihren Platz alle 30 Minuten frei, wenn kürzere warten. Wirkt nur mit abzeichen_zuerst und innerhalb_spiel_automatisch.",
+    "vorrang: true (je Kampagne in 'kampagnen' oder je Spiel in 'spiele', Standard false): diese Kampagne bzw. alle aktiven Kampagnen des Spiels stehen vor allen Gruppen und vor der Dringlichkeit und werden ganz zu Ende gearbeitet, bevor andere drankommen; untereinander gilt die Reihenfolge der Liste. aktiv: false schaltet sie trotzdem aus.",
     "aktiv: false = wird ausgelassen, bei einer Kampagne oder unter 'spiele' für ein ganzes Spiel. Ein Spiel unter 'spiele' mit 'slug' (der Teil der Twitch-Adresse, z. B. grand-theft-auto-vi) wird bei jedem Durchlauf gezielt nach Drop-Kanälen durchsucht.",
     "Die Datei wird jede Minute gelesen, Änderungen gelten ohne Neustart. Speicherst du sie fehlerhaft ab, repariert der Miner sie selbst und legt die fehlerhafte Fassung als drop_campaigns.fehlerhaft.json daneben.",
 ]
@@ -156,6 +157,7 @@ class DropView:
         self.game_id = str(game["id"]) if game.get("id") not in (None, "") else None
         self.id = str(campaign.id)
         self.name = campaign.name
+        self.display_name = campaign.name
         self.end_at = campaign.end_at
         self.start_at = campaign.start_at
         self.drops = [DropInfo(d) for d in campaign.drops]
@@ -479,8 +481,13 @@ class DropFile:
                 for cid, info in salvaged["campaigns"].items():
                     previous = self._settings["campaigns"].get(cid, {})
                     info.setdefault("game", previous.get("game", ""))
+                    info.setdefault("priority", previous.get("priority", False))
                     if previous.get("entry"):
                         info["entry"] = previous["entry"]
+                for name, game_info in salvaged["games"].items():
+                    game_info["priority"] = (
+                        self._settings["games"].get(name, {}).get("priority", False)
+                    )
                 logger.warning(
                     "drop_campaigns.json war fehlerhaft und wurde repariert, Reihenfolge und aktiv-Werte wurden übernommen."
                 )
@@ -500,6 +507,7 @@ class DropFile:
                 games[str(entry["spiel"])] = {
                     "active": as_bool(entry.get("aktiv")),
                     "slug": entry.get("slug") or None,
+                    "priority": as_bool(entry.get("vorrang"), False),
                 }
                 if str(entry["spiel"]) not in game_order:
                     game_order.append(str(entry["spiel"]))
@@ -512,6 +520,7 @@ class DropFile:
                     continue
                 campaigns[cid] = {
                     "active": as_bool(entry.get("aktiv")),
+                    "priority": as_bool(entry.get("vorrang"), False),
                     "game": str(entry.get("spiel") or ""),
                     "entry": entry,
                 }
@@ -638,6 +647,7 @@ class DropFile:
                 )
 
             result = sorted(order, key=key)
+        base = list(result)
         if options.get("badges_first", True):
             # Stable: inside a group the order stays as it was (own order or
             # the automatic one above).
@@ -659,7 +669,19 @@ class DropFile:
                 result = sorted(
                     result, key=lambda cid: (tier(cid), 0 if cid == sticky else 1)
                 )
+        first = [cid for cid in base if DropFile.has_priority(cid, info, settings)]
+        if first:
+            chosen = set(first)
+            result = first + [cid for cid in result if cid not in chosen]
         return result
+
+    @staticmethod
+    def has_priority(cid, info, settings):
+        if (settings.get("campaigns") or {}).get(cid, {}).get("priority"):
+            return True
+        entry = info.get(cid)
+        game = entry[0] if entry else None
+        return bool((settings.get("games") or {}).get(game, {}).get("priority"))
 
     @staticmethod
     def _auto_key(view):
@@ -756,6 +778,9 @@ class DropFile:
                 carried["aktiv"] = (
                     settings["campaigns"].get(cid, {}).get("active", True)
                 )
+                carried["vorrang"] = (
+                    settings["campaigns"].get(cid, {}).get("priority", False)
+                )
                 if end is not None and now > end:
                     if carried.get("status") != "alles abgeholt":
                         carried["status"] = "abgelaufen"
@@ -845,6 +870,8 @@ class DropFile:
                 None,
             )
         entry = {"spiel": name, "aktiv": info.get("active", True)}
+        if info.get("priority"):
+            entry["vorrang"] = True
         if slug:
             entry["slug"] = slug
         return entry
@@ -895,8 +922,9 @@ class DropFile:
         ]
         return {
             "spiel": view.game_name,
-            "kampagne": view.name,
+            "kampagne": view.display_name,
             "aktiv": own.get("active", True),
+            "vorrang": own.get("priority", False),
             "status": status,
             "endet": local_text(view.end_at),
             "offen": f"{view.open_count()} von {view.total_drops} Drops",
@@ -1252,6 +1280,31 @@ def _fill_channel_logins(twitch, views):
         view.channel_logins = logins
 
 
+def channel_label(view):
+    logins = [str(x) for x in view.channel_logins or [] if str(x)]
+    if not logins:
+        return None
+    extra = len(logins) - 1
+    return logins[0] + (f" +{extra}" if extra > 0 else "")
+
+
+def assign_display_names(views, now=None):
+    now = now or utc_now()
+    groups = {}
+    for view in views:
+        view.display_name = view.name
+        if view.end_at and now > view.end_at:
+            continue
+        groups.setdefault((view.game_name, view.name), []).append(view)
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        for view in group:
+            label = channel_label(view) if view.channels else None
+            if label:
+                view.display_name = f"{view.name} ({label})"
+
+
 def _channel_text(view):
     logins = list(view.channel_logins or [])
     if not logins:
@@ -1302,6 +1355,7 @@ def _build_views(twitch, campaigns):
             if found:
                 view.game_name = found
                 view.game_slug = slugify(found)
+    assign_display_names(views)
     return views
 
 
@@ -1441,7 +1495,7 @@ def _log_status(ordered, finished, settings, live, blocked, statuses):
             "Drops %d. %s | %s | %d von %d offen | naechster: %s | %s",
             position,
             view.game_name,
-            view.name,
+            view.display_name,
             view.open_count(),
             view.total_drops,
             nxt or "-",
@@ -1515,7 +1569,7 @@ def _update_sticky(views):
     now = data.get("jetzt") if isinstance(data.get("jetzt"), dict) else {}
     name = str(now.get("kampagne") or "")
     for view in views:
-        if name and view.name == name and view.has_progress():
+        if name and name in (view.display_name, view.name) and view.has_progress():
             STATE.sticky = view.id
             break
 
@@ -1575,7 +1629,7 @@ def sticky_holds(views, settings, now):
         if STATE.sticky_yielded:
             logger.info(
                 "Drops: %s braucht noch %d Min., kürzere Kampagnen kommen zuerst",
-                view.name,
+                view.display_name,
                 left,
             )
     return None if STATE.sticky_yielded else sticky
@@ -1586,7 +1640,11 @@ def _current(views, streamers):
         login, cid = STATE.drop_pick
         view = next((v for v in views if v.id == cid), None)
         if view is not None:
-            return {"kanal": login, "spiel": view.game_name, "kampagne": view.name}
+            return {
+                "kanal": login,
+                "spiel": view.game_name,
+                "kampagne": view.display_name,
+            }
     for streamer in streamers or []:
         if getattr(streamer, "is_watching", False) is not True:
             continue
@@ -1596,7 +1654,7 @@ def _current(views, streamers):
             return {
                 "kanal": streamer.username,
                 "spiel": view.game_name,
-                "kampagne": view.name,
+                "kampagne": view.display_name,
             }
     return None
 
@@ -1826,6 +1884,7 @@ EDITOR_FIELDS = (
     "taeglich",
     "creator_quest",
     "aktiv",
+    "vorrang",
     "offen",
     "endet",
     "kanaele",
@@ -1845,6 +1904,11 @@ def editor_view():
         for g in data.get("spiele") or []
         if isinstance(g, dict) and g.get("spiel")
     }
+    priority_games = {
+        str(g.get("spiel")): as_bool(g.get("vorrang"), False)
+        for g in data.get("spiele") or []
+        if isinstance(g, dict) and g.get("spiel")
+    }
     for entry in data.get("kampagnen") or []:
         if not isinstance(entry, dict) or not entry.get("id"):
             continue
@@ -1855,6 +1919,7 @@ def editor_view():
             by_name[name] = {
                 "name": name,
                 "active": active_games.get(name, True),
+                "priority": priority_games.get(name, False),
                 "campaigns": [],
             }
             games.append(by_name[name])
@@ -1888,8 +1953,13 @@ def apply_editor(payload):
         for entry in entries:
             if str(entry["id"]) in active:
                 entry["aktiv"] = active[str(entry["id"])] is True
+        priority = payload.get("priority") or {}
+        for entry in entries:
+            if str(entry["id"]) in priority:
+                entry["vorrang"] = priority[str(entry["id"])] is True
         data["kampagnen"] = entries
         games_active = payload.get("games_active") or {}
+        games_priority = payload.get("games_priority") or {}
         names = []
         for entry in entries:
             name = str(entry.get("spiel") or "Unbekannt")
@@ -1908,6 +1978,8 @@ def apply_editor(payload):
             game = dict(old_games.get(name) or {"spiel": name, "aktiv": True})
             if name in games_active:
                 game["aktiv"] = games_active[name] is True
+            if name in games_priority:
+                game["vorrang"] = games_priority[name] is True
             games.append(game)
         data["spiele"] = games
         options = read_options(data)

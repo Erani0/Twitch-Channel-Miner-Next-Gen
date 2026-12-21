@@ -4,6 +4,7 @@ import os
 import re
 import threading
 import time
+import traceback
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -87,7 +88,10 @@ TITLE_FALLBACK = True
 
 
 def twitch_own_link(url):
-    host = (urlparse(str(url or "")).hostname or "").lower()
+    try:
+        host = (urlparse(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return False
     return host == "twitch.tv" or host.endswith(".twitch.tv")
 
 
@@ -968,6 +972,7 @@ class State:
         self.sticky_yielded = False
         self.links = None
         self.link_urls = {}
+        self.published = False
         self.links_at = None
         self.links_force = False
         self.links_checked_at = None
@@ -1462,13 +1467,34 @@ def on_new_day(twitch):
     STATE.dirty = True
 
 
+_REPORTED_FAILURES = set()
+
+
+def first_publish_done():
+    return (not STATE.configured) or STATE.published
+
+
+def _report_publish_failure(error):
+    tail = traceback.extract_tb(error.__traceback__)[-1:]
+    where = (tail[0].filename, tail[0].lineno) if tail else None
+    key = (type(error).__name__, where)
+    if key in _REPORTED_FAILURES:
+        logger.debug("Drop-Liste konnte nicht aktualisiert werden", exc_info=True)
+        return
+    _REPORTED_FAILURES.add(key)
+    logger.warning(
+        "Drop-Liste konnte nicht aktualisiert werden (weitere gleiche Fehler nur noch im Debug-Protokoll)",
+        exc_info=True,
+    )
+
+
 def publish(twitch, campaigns, streamers, now=None):
     if not STATE.configured:
         return
     try:
         _publish(twitch, campaigns, streamers, time.time() if now is None else now)
-    except Exception:
-        logger.debug("Drop-Liste konnte nicht aktualisiert werden", exc_info=True)
+    except Exception as error:
+        _report_publish_failure(error)
 
 
 def _update_sticky(views):
@@ -1624,6 +1650,7 @@ def _publish(twitch, campaigns, streamers, now):
         quests.ensure_streamers(quests.wanted_logins(reachable))
         channel_watch.check(twitch, reachable)
         _sync_categories(settings, ranked)
+        STATE.published = True
         live = _live_ids(streamers)
         blocked = _blocked_games(twitch, now)
         statuses = {v.id: _status(v, live, blocked, now_utc) for v in views}
@@ -1693,8 +1720,27 @@ def drop_wanted(streamer):
         return True
     matched = matched_ids(streamer)
     if not matched:
-        return True
+        return not _only_unlinked_campaigns(streamer)
     return any(i in STATE.position for i in matched)
+
+
+def _only_unlinked_campaigns(streamer):
+    options = (STATE.settings or {}).get("options") or {}
+    if not options.get("linked_only") or not STATE.links:
+        return False
+    campaign_ids = [str(i) for i in _stream_ids(streamer)]
+    if not campaign_ids:
+        return False
+    if not all(STATE.links.get(i) is False for i in campaign_ids):
+        return False
+    if any(twitch_own_link(STATE.link_urls.get(i)) for i in campaign_ids):
+        return False
+    stream = getattr(streamer, "stream", None)
+    name = getattr(stream, "game_name", None)
+    game = name() if callable(name) else ""
+    return not always_collected(
+        SimpleNamespace(game_name=game or "", name=""), options
+    )
 
 
 def pick_key(snapshot, fallback):

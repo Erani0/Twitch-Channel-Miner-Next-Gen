@@ -124,6 +124,12 @@ EMPTY_REFRESH_RETRY_SECONDS = 60
 EMPTY_REFRESH_RETRIES = 3
 
 
+def _eranio_first_publish_done():
+    from TwitchChannelPointsMiner.eranio import drops as eranio_drops
+
+    return eranio_drops.first_publish_done()
+
+
 def campaigns_known(twitch):
     return bool(
         getattr(twitch, "twitchdrops_app_campaigns", None)
@@ -2027,7 +2033,8 @@ class TwitchChannelPointsMiner:
                         and not category_refresh_waits_for_catalog(
                             time.time(),
                             loop_started,
-                            campaigns_known(self.twitch),
+                            campaigns_known(self.twitch)
+                            and _eranio_first_publish_done(),
                         )
                     ):
                         self.last_category_refresh_active = None

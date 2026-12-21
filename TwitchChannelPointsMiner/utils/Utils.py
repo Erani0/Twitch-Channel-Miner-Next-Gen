@@ -351,6 +351,11 @@ def _split_lines(
     return pieces or [""]
 
 
+VERSION_LINE_PATTERN = re.compile(
+    r"""^__version__\s*=\s*["']([^"']+)["']""", re.MULTILINE
+)
+
+
 def read(fname):
     package_root = path.dirname(path.dirname(__file__))
     with open(path.join(package_root, fname), encoding="utf-8") as file:
@@ -392,9 +397,7 @@ def check_versions():
             timeout=(5, 15),
         )
         response.raise_for_status()
-        version_match = re.search(
-            r"""^__version__\s*=\s*["']([^"']+)["']""", response.text, re.MULTILINE
-        )
+        version_match = VERSION_LINE_PATTERN.search(response.text)
         github_version = version_match.group(1) if version_match else ""
         if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+].*)?", github_version) is None:
             github_version = "0.0.0"

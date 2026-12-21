@@ -8,7 +8,8 @@ author: info@eranio.de
 uuid: 10a9d6f6-3cfe-46b5-a28e-aeb15185810b
 description: 'Führt die Installation direkt in der run.py aus. Einfacher Startup Befehl.'
 icon: null
-tags: {  }
+tags:
+  - v3.3.30
 features: null
 docker_images:
   'Python 3.11': 'ghcr.io/pterodactyl/yolks:python_3.11'

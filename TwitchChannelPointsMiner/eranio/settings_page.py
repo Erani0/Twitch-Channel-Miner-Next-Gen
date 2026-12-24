@@ -15,7 +15,7 @@ from TwitchChannelPointsMiner.config_editor import (
     NOTIFICATION_SCHEMAS,
     ConfigEditError,
 )
-from TwitchChannelPointsMiner.eranio import android, config_file, dashboard, settings_model, transport_switch
+from TwitchChannelPointsMiner.eranio import android, claims_route, config_file, dashboard, settings_model, transport_switch
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +114,7 @@ def read_view(miner_info):
         "android": android.status(),
         "miner": miner_info,
         "transport": transport_switch.status(),
+        "claims_route": claims_route.status(),
     }
     if not path.is_file():
         view["readonly_reason"] = (

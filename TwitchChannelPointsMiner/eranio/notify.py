@@ -58,6 +58,8 @@ KINDS = {
     "disk": ("gotify_disk", "gotify_priority_disk", 8, "Speicherplatz knapp"),
     "transport_switch": ("gotify_transport", "gotify_priority_transport", 8, "Versandweg gewechselt"),
     "transport_back": ("gotify_transport", "gotify_priority_transport_back", 8, "Versandweg zurück"),
+    "claims_route_poll": ("gotify_claims_route", "gotify_priority_claims_route", 8, "Bonus-Kisten: eigene Abfrage"),
+    "claims_route_push": ("gotify_claims_route", "gotify_priority_claims_route_back", 8, "Bonus-Kisten: wieder PubSub"),
 }
 SWITCHES = sorted({value[0] for value in KINDS.values()})
 PRIORITY_KEYS = [value[1] for value in KINDS.values()]
@@ -607,6 +609,17 @@ def examples(now=None):
             "transport_back",
             "Versandweg zurück",
             "Versandweg zurück auf gql. Der Probebetrieb war erfolgreich, die Gutschriften kommen wieder an.",
+        ),
+        (
+            "claims_route_poll",
+            "Bonus-Kisten: eigene Abfrage",
+            "Bonus-Kisten: Wechsel auf die eigene Abfrage (Grund: PubSub meldet seit 3 Minuten keine Kisten). "
+            "Der Miner fragt die geschauten Kanäle jede Minute selbst, ohne Neustart.",
+        ),
+        (
+            "claims_route_push",
+            "Bonus-Kisten: wieder PubSub",
+            "Bonus-Kisten: zurück auf PubSub. Es hat in den letzten Stunden wieder Kisten gemeldet.",
         ),
         (
             "disk",

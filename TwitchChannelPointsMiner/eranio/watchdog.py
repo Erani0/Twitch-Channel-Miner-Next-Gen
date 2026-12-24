@@ -361,6 +361,12 @@ def tick(now=None):
     except Exception:
         logger.debug("Wächter: Versandweg-Prüfung fehlgeschlagen", exc_info=True)
     try:
+        from TwitchChannelPointsMiner.eranio import claims_route
+
+        claims_route.tick(now)
+    except Exception:
+        logger.debug("Wächter: Bonus-Kisten-Prüfung fehlgeschlagen", exc_info=True)
+    try:
         from TwitchChannelPointsMiner.eranio import alerts, db_backup
 
         alerts.check(now)

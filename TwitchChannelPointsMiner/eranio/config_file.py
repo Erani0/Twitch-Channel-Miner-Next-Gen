@@ -165,6 +165,7 @@ ERANIO_KEYS = (
     "analytics_backup",
     "disk_warn_gb",
     "transport_auto",
+    "claims_route",
 ) + notify.CONFIG_KEYS
 BLOCK_NAME = "ERANIO_CONFIG"
 LEGACY_KEYS = {"streak_rescue": "streak_guard"}

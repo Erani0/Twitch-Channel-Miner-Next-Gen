@@ -84,6 +84,7 @@ ERANIO_SPEC = {
     "analytics_backup": ("bool", True),
     "disk_warn_gb": ("int", 1, 1000, 5),
     "transport_auto": ("bool", True),
+    "claims_route": ("choice", ("auto", "push", "poll"), "auto"),
 }
 NOTIFY_SPEC = {
     "gotify_url": ("url", None),

@@ -35,7 +35,7 @@ from threading import (
     current_thread,
     local,
 )
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -109,7 +109,10 @@ from TwitchChannelPointsMiner.classes.gql.Errors import (
     RetryError,
     is_persisted_query_not_found,
 )
-from TwitchChannelPointsMiner.classes.gql.Integration import GQLFactory
+from TwitchChannelPointsMiner.classes.gql.Integration import (
+    BONUS_POLL_ATTEMPT_STRATEGY,
+    GQLFactory,
+)
 from TwitchChannelPointsMiner.classes.MinuteWatchedSelector import (
     MinuteWatchedSelection,
     MinuteWatchedSelectionHooks,
@@ -517,6 +520,13 @@ def _send_spade_events_status(response):
     if status is None:
         return False, "no statusCode"
     return status == 204, str(status)
+
+
+# The bonus-claim fallback (Twitch._poll_bonus_claims_without_push): how long
+# PubSub must be unable to deliver claims before the watched channels are
+# checked instead, and how often they are checked then.
+BONUS_POLL_AFTER_SECONDS = 3 * 60
+BONUS_POLL_SECONDS = 60
 
 
 class Twitch(object):
@@ -6104,8 +6114,11 @@ class Twitch(object):
         """A quest's category view less the drops the campaign sync takes
         out with the badge catalog (__drop_badge_skip_reason: a badge the
         account owns, or one not earned by watching), judged on the entities
-        the sync builds, with the view's category as their game. Reads only
-        the cached badge inventory and catalog, never Twitch."""
+        the sync builds, with the view's category as their game. Like the
+        sync, a drop's other categories are looked up in the catalog too
+        (see __drop_badge_games), so a badge listed under any category the
+        drop counts in takes it out of every view. Reads only the cached
+        badge inventory and catalog, never Twitch."""
         entity = Campaign(view)
         return {
             **view,
@@ -6684,7 +6697,8 @@ class Twitch(object):
         filter (see __without_badge_skipped_drops) takes out of every view
         of the record holding them for its categories that
         counts_in_category accepts (see in_reward_category), each judged
-        with that category as the campaign's game. A drop no such view holds
+        with that category as the campaign's game (and the drop's other
+        categories, see __drop_badge_games). A drop no such view holds
         isn't judged, and a record too malformed to build or judge the views
         of has none skipped: its drops count as they would without the
         filter."""
@@ -6721,7 +6735,8 @@ class Twitch(object):
         With the badge catalog on, a drop the campaign sync takes out (a
         badge the account owns, or one not earned by watching, see
         __drop_badge_skip_reason), judged with the channel's category as
-        its game, doesn't count either, a reward waiting to be claimed
+        its game and the drop's other categories (see __drop_badge_games),
+        doesn't count either, a reward waiting to be claimed
         included: a repeat that may follow its claim is the same badge, and
         the claim isn't decided here (a reward waiting to be claimed is
         claimed whatever this says). Only the cached badge inventory is
@@ -9189,7 +9204,14 @@ class Twitch(object):
         ``watch_event_transport`` (how ``_post_minute_watched`` sends
         minute-watched events: ``"spade"`` or ``"gql"``)."""
 
-        __slots__ = ("spade_url_warned", "source_priority", "watch_event_transport")
+        __slots__ = (
+            "spade_url_warned",
+            "source_priority",
+            "watch_event_transport",
+            "claims_push_down_since",
+            "bonus_polling",
+            "bonus_polled_at",
+        )
 
         def __init__(
             self,
@@ -9201,6 +9223,12 @@ class Twitch(object):
             self.spade_url_warned = set()
             self.source_priority = source_priority
             self.watch_event_transport = watch_event_transport
+            # The bonus-claim fallback (see _poll_bonus_claims_without_push):
+            # since when PubSub couldn't deliver claims (monotonic), whether
+            # the watched channels are being checked instead, and when last.
+            self.claims_push_down_since = None
+            self.bonus_polling = False
+            self.bonus_polled_at = None
 
     _MinuteWatchedSelection = MinuteWatchedSelection
 
@@ -9216,12 +9244,16 @@ class Twitch(object):
         watch_status_interval_minutes=15,
         watch_streak_max_minutes=WATCH_STREAK_MAX_MINUTES_DEFAULT,
         watch_event_transport=WATCH_EVENT_TRANSPORT_DEFAULT,
+        claims_push_available=None,
     ):
         """Run the minute watcher until the miner stops.
 
         This loop owns the timing: the stop check, the exception guard and
         the per-cycle 20 s floor sleep in ``finally``.
         ``_send_minute_watched_cycle`` does one iteration.
+        ``claims_push_available``, a callable, says whether PubSub can
+        deliver bonus claims; while it can't, the watched channels are
+        checked for a bonus instead (``_poll_bonus_claims_without_push``).
         """
         state = self._MinuteWatchedLoopState(source_priority, watch_event_transport)
         while self.running:
@@ -9240,6 +9272,14 @@ class Twitch(object):
                 )
             except Exception:
                 logger.error("Exception raised in send minute watched", exc_info=True)
+            try:
+                self._poll_bonus_claims_without_push(
+                    streamers, state, claims_push_available
+                )
+            except Exception:
+                logger.error(
+                    "Unable to check the watched channels for a bonus", exc_info=True
+                )
             finally:
                 # Early failures raise out of the cycle before its per-stream
                 # sleeps. Keep the watcher from hammering Twitch when an
@@ -9248,6 +9288,143 @@ class Twitch(object):
                     20 - (time.time() - iteration_started_at),
                     chunk_size=chunk_size,
                 )
+
+    def _poll_bonus_claims_without_push(self, streamers, state, claims_push_available):
+        """Claim the watched channels' bonuses without PubSub (#565).
+
+        PubSub announces a bonus on community-points-user-v1. Once that
+        topic has had no open socket, or been refused, for
+        BONUS_POLL_AFTER_SECONDS (a routine reconnect takes about a minute),
+        each watched, online channel's points context is read every
+        BONUS_POLL_SECONDS, which claims a bonus waiting there. It stops as
+        soon as PubSub can deliver claims again.
+
+        Retirement (a reload, a dropped category or badge campaign, the
+        blacklist) shrinks the shared ``streamers`` list in place and leaves
+        the retired object's ``is_watching`` as it was, so each channel is
+        checked against the live list (identity) before its read, once it
+        holds a read slot, and again before its claim (#612). Best effort:
+        see ``__claim_bonus_without_push``.
+        """
+        if claims_push_available is None:
+            return
+        now = time.monotonic()
+        if claims_push_available():
+            if state.bonus_polling:
+                logger.info(
+                    "PubSub delivers bonus claims again; no longer checking "
+                    "the watched channels for a bonus",
+                    extra={"emoji": ":gift:"},
+                )
+            state.claims_push_down_since = None
+            state.bonus_polling = False
+            state.bonus_polled_at = None
+            return
+        if state.claims_push_down_since is None:
+            state.claims_push_down_since = now
+        if now - state.claims_push_down_since < BONUS_POLL_AFTER_SECONDS:
+            return
+        if not state.bonus_polling:
+            state.bonus_polling = True
+            logger.warning(
+                "PubSub hasn't been able to deliver bonus claims for "
+                f"{BONUS_POLL_AFTER_SECONDS // 60} minutes; checking the "
+                "watched channels for a bonus every minute until it can",
+                extra={"emoji": ":warning:"},
+            )
+        if (
+            state.bonus_polled_at is not None
+            and now - state.bonus_polled_at < BONUS_POLL_SECONDS
+        ):
+            return
+        state.bonus_polled_at = now
+        for streamer in list(streamers):
+            if not self.running:
+                return
+            if streamer.is_watching is not True or streamer.is_online is not True:
+                continue
+            # Iterating a snapshot: skip a channel retired since it was taken.
+            if streamer not in streamers:
+                continue
+            try:
+                self.__claim_bonus_without_push(streamer, streamers)
+            except Exception:
+                logger.debug(
+                    f"Unable to check {streamer.username} for a bonus",
+                    exc_info=True,
+                )
+
+    def __claim_bonus_without_push(self, streamer, streamers):
+        """Read a channel's points context once and claim a bonus waiting
+        there. Unlike load_channel_points_context the read and the claim
+        each send one attempt that a stop cuts short, a failed read is
+        logged at DEBUG (the next pass reads it again) and the community
+        goals are left alone.
+
+        ``streamers`` is the live list, which retirement shrinks in place
+        (#612). A channel that left it while waiting for a read slot is not
+        read, and one that left it during the read gets no balance update
+        and no claim. Best effort: retirement takes no lock this thread
+        shares (the miner's config_reload_lock, which shouldn't be held
+        across a request), so a retirement that completes after the last
+        check, right before the claim request goes out, still lets that
+        one claim through."""
+        stopping = lambda: not self.running  # noqa: E731
+        tracked = lambda: streamer in streamers  # noqa: E731
+
+        def read():
+            # Checked once the read slot is held: the wait for one can be
+            # as long as other channels' reads.
+            if not tracked():
+                return None
+            return self.gql.get_channel_points_context(
+                streamer.username,
+                attempt_strategy=BONUS_POLL_ATTEMPT_STRATEGY,
+                should_stop=stopping,
+            )
+
+        try:
+            semaphore = getattr(self, "channel_points_semaphore", None)
+            if semaphore is None:
+                response = read()
+            else:
+                with semaphore:
+                    response = read()
+        except RetryError as error:
+            logger.debug(f"Unable to check {streamer.username} for a bonus: {error}")
+            return
+        if response is None:
+            logger.debug(
+                f"{streamer.username} was removed before its bonus check; "
+                "not reading it"
+            )
+            return
+        channel = response.community.channel if response.community else None
+        community_points = (
+            channel.edge.community_points
+            if channel is not None and channel.edge is not None
+            else None
+        )
+        if community_points is None:
+            return
+        if not tracked():
+            logger.debug(
+                f"{streamer.username} was removed during its bonus check; "
+                "not claiming"
+            )
+            return
+        if community_points.balance is not None:
+            streamer.channel_points = community_points.balance
+        available_claim = community_points.available_claim
+        # Both checked again as late as possible, right before the claim is
+        # sent: a stop or a retirement during the read sends nothing more.
+        if available_claim is not None and not stopping() and tracked():
+            self.claim_bonus(
+                streamer,
+                available_claim.id,
+                attempt_strategy=BONUS_POLL_ATTEMPT_STRATEGY,
+                should_stop=stopping,
+            )
 
     def _send_minute_watched_cycle(
         self,
@@ -10001,16 +10178,29 @@ class Twitch(object):
                 },
             )
 
-    def claim_bonus(self, streamer, claim_id):
+    def claim_bonus(self, streamer, claim_id, attempt_strategy=None, should_stop=None):
+        """Claim a bonus. ``attempt_strategy`` and ``should_stop`` replace the
+        shared retries for this claim only (the PubSub fallback sends one
+        attempt that a stop cuts short); other callers leave them out."""
+        from TwitchChannelPointsMiner.eranio import claims_route
+
+        if not claims_route.begin_claim(claim_id):
+            return
         if Settings.logger.less is False:
             logger.info(
                 f"Claiming the bonus for {streamer}!",
                 extra={"emoji": ":gift:", "event": Events.BONUS_CLAIM},
             )
 
+        retries = {}
+        if attempt_strategy is not None:
+            retries["attempt_strategy"] = attempt_strategy
+        if should_stop is not None:
+            retries["should_stop"] = should_stop
         try:
-            self.gql.claim_community_points(streamer.channel_id, claim_id)
+            self.gql.claim_community_points(streamer.channel_id, claim_id, **retries)
         except RetryError as error:
+            claims_route.forget_claim(claim_id)
             logger.error(f"Error claiming bonus for {streamer}: {error}")
 
     # === MOMENTS === #
@@ -14329,13 +14519,22 @@ class Twitch(object):
             # start_unattended_watch_reward_claims).
             self.__note_reward_claim_retry(str(campaign.get("id")))
 
+    def __reward_claims_stopping(self) -> bool:
+        """The miner is stopping, for the reward campaign claims: `running`
+        is no longer True, or the claim workers were told to stop
+        (stop_drop_claim_workers), as every other claim thread is (see
+        __claims_stopping). Then no claim thread starts, the one at work
+        stops waiting and ends, and the claim pass sends no further claim.
+        Takes no lock, so it can be asked under the watch-reward locks."""
+        return getattr(self, "running", True) is not True or self.__claims_stopping()
+
     def __start_reward_claim_thread(self, requested=False) -> bool:
         """Have a claim thread at work: started here, unless one is there
         already or the miner is stopping. `requested` asks it for a pass
         over the waiting rewards now; without it the thread only waits for
         the claims to send again. False when no thread could be started."""
         with _watch_reward_lock(self):
-            if getattr(self, "running", True) is not True:
+            if self.__reward_claims_stopping():
                 # Shutting down: a thread started now would not be waited
                 # for. The first listing of the next run claims it.
                 return True
@@ -14413,7 +14612,7 @@ class Twitch(object):
                     if self.watch_reward_claim_requested is True:
                         continue
                     retries = self.__reward_claim_retries()
-                    if not retries or getattr(self, "running", True) is not True:
+                    if not retries or self.__reward_claims_stopping():
                         # Checked and cleared under the lock a listing asks
                         # under, so none is told a thread is at work that has
                         # already decided to stop.
@@ -14430,7 +14629,7 @@ class Twitch(object):
                 with _watch_reward_lock(self):
                     if (
                         self.watch_reward_claim_requested is True
-                        and getattr(self, "running", True) is True
+                        and not self.__reward_claims_stopping()
                     ):
                         continue
                     self.watch_reward_claim_thread = None
@@ -14487,13 +14686,14 @@ class Twitch(object):
     def __wait_for_reward_claim_retry(self, retry_at, wake) -> bool:
         """Wait on the claim thread until `retry_at`, or until `wake` is
         set: a pass was asked for, or a sooner moment noted. False once the
-        miner is stopping, which ends the thread.
+        miner is stopping (see __reward_claims_stopping), which ends the
+        thread.
 
         The stop is looked for every WATCH_REWARD_CLAIM_STOP_CHECK_SECONDS
         rather than signalled: `running` is cleared in several places, by a
         shutdown, a restart and a login that failed, and a thread that slept
         on would hold the shutdown up until the moment it waits for."""
-        while getattr(self, "running", True) is True:
+        while not self.__reward_claims_stopping():
             left = (retry_at - utc_now()).total_seconds()
             if left <= 0 or wake.wait(min(left, WATCH_REWARD_CLAIM_STOP_CHECK_SECONDS)):
                 return True
@@ -14547,13 +14747,13 @@ class Twitch(object):
         # Shutting down waits for the claim being sent and no longer than
         # that: what is left is claimed from the first listing of the next
         # run.
-        while getattr(self, "running", True) is True:
+        while not self.__reward_claims_stopping():
             # One sender at a time chooses and claims. Chosen while another
             # was still waiting for its answer, a claim would go out behind
             # that one whatever was listed meanwhile: a second try of the
             # same slow claim, say, ahead of a reward about to end.
             with _watch_reward_claim_pass_lock(self):
-                if getattr(self, "running", True) is not True:
+                if self.__reward_claims_stopping():
                     break
                 # Read again after every claim, which can take over a
                 # minute: a reward listed meanwhile may have less time left
@@ -15147,15 +15347,60 @@ class Twitch(object):
                 names.add(name)
         return names
 
+    @staticmethod
+    def __drop_badge_games(campaign, drop) -> list:
+        """The game names a drop's badge catalog entries are looked up under
+        (see __drop_badge_skip_reason). For a watch-reward campaign (a
+        quest), every category the drop counts in
+        (Campaign.reward_drop_category_ids), in the quest's order, with the
+        campaign's game first when it is one of them: a quest can count in
+        several categories while its entity, or a view of it, names only one
+        as its game, and a badge reward's catalog entry names the category it
+        was listed under, which may be another of them. A category the drop
+        doesn't count in isn't one, the entity's game included (the quest's
+        first category, which a drop of another category doesn't count in).
+        Otherwise (a Drop campaign, or a drop whose categories aren't known)
+        the campaign's game alone. Names are deduplicated; empty ones are
+        left out."""
+        campaign_game = getattr(campaign, "game", None) or {}
+        game_name = campaign_game.get("displayName") or campaign_game.get("name") or ""
+        counted_ids = (getattr(campaign, "reward_drop_category_ids", None) or {}).get(
+            getattr(drop, "id", None), ()
+        )
+        counted = [
+            category.get("displayName") or category.get("name") or ""
+            for category in getattr(campaign, "reward_categories", None) or []
+            if isinstance(category, dict) and category.get("id") in counted_ids
+        ]
+        if not any(counted):
+            names = [game_name]
+        elif campaign_game.get("id") in counted_ids:
+            names = [game_name, *counted]
+        else:
+            names = counted
+        return list(dict.fromkeys(name for name in names if name))
+
     def __drop_badge_skip_reason(self, campaign, drop):
+        """Why the Drop badge catalog takes a drop out ("non-watch badge" or
+        "owned badge"), or None when it doesn't. A catalog entry applies when
+        it names the campaign, or one of the drop's games (see
+        __drop_badge_games: for a quest, the categories the drop counts in,
+        whichever the entity or view names as its game), and its badge
+        names match the drop's reward names. The game whose entry matched
+        is the one the names are compared under."""
         owned_badges = getattr(self, "available_badge_names", None)
         badge_rewards = getattr(self, "drop_badge_rewards", []) or []
         if not badge_rewards:
             return None
 
         campaign_game = getattr(campaign, "game", None) or {}
-        game_name = campaign_game.get("displayName") or campaign_game.get("name") or ""
-        game_slug = self.__slugify(game_name)
+        campaign_game_name = (
+            campaign_game.get("displayName") or campaign_game.get("name") or ""
+        )
+        drop_games = [
+            (name, self.__slugify(name))
+            for name in Twitch.__drop_badge_games(campaign, drop)
+        ]
         campaign_name = str(getattr(campaign, "name", "") or "").strip().casefold()
         live_reward_names = self.__drop_reward_names(drop)
 
@@ -15166,18 +15411,19 @@ class Twitch(object):
                 reward.get("game_slug") or reward.get("game") or ""
             )
             catalog_campaign_name = str(reward.get("campaign") or "").strip().casefold()
-            same_game = (
-                bool(game_slug)
-                and bool(catalog_game_slug)
-                and game_slug == catalog_game_slug
-            )
+            same_game_names = [
+                name
+                for name, slug in drop_games
+                if slug and catalog_game_slug and slug == catalog_game_slug
+            ]
             same_campaign = (
                 bool(campaign_name)
                 and bool(catalog_campaign_name)
                 and campaign_name == catalog_campaign_name
             )
-            if not (same_game or same_campaign):
+            if not (same_game_names or same_campaign):
                 continue
+            game_name = same_game_names[0] if same_game_names else campaign_game_name
 
             catalog_badge_names = {
                 str(name or "").strip()
@@ -19091,6 +19337,87 @@ class Twitch(object):
             return "no drops are left to watch (some wait for a game account link)"
         return "all drops were captured"
 
+    def __why_campaign_left(self, previous, campaigns, stream):
+        """Why a channel watched for `previous` is no longer, when drops of
+        it are still to earn: "other game" (the channel changed game), "not
+        listed" (its last check no longer counted the campaign), "out of
+        time" (none left can be finished by watching before it ends),
+        "earlier drop" (those left need another drop first) or "not
+        refreshed" (the channel lists it, and the last refresh of the
+        campaigns left it out). None when nothing is left to earn, or the
+        channel still has the campaign: see __stopped_watching_reason for
+        those.
+
+        What is still to earn is read from `campaigns`, the sync's own, or
+        from `previous` for a campaign the sync no longer has. A drop on a
+        lane no longer selected or known to be finished (see
+        __finished_drop_ids) is not, nor is anything of a campaign that is
+        completed.
+
+        "out of time" and "earlier drop" are why a channel's check leaves out a campaign the
+        channel does list (see __active_incomplete_drop_deadline). Nor does
+        "not listed" say the channel stopped offering it: a check whose
+        requests failed can answer from the campaigns known for the game."""
+        completed = getattr(self, "completed_drop_campaigns", None) or set()
+        if str(previous.id) in completed:
+            return None
+        synced = next((x for x in campaigns if x.id == previous.id), None)
+        campaign = previous if synced is None else synced
+        now_view = self.__campaign_for_stream(previous, stream)
+        # A quest can count in the new game too, by other drops.
+        other_game = now_view is None or (
+            bool(getattr(previous, "reward_categories", None))
+            and now_view.game != previous.game
+        )
+        if getattr(campaign, "reward_categories", None):
+            # The part the channel was watched for.
+            category = previous.game or {}
+            if category.get("id") is None:
+                return None
+            selections = getattr(self, "reward_track_selections", None)
+            campaign = campaign.in_reward_category(category).without_unselected_lanes(
+                selections
+            )
+            previous = previous.without_unselected_lanes(selections)
+        now = utc_now()
+        # The entity can lag behind: a claim just accepted, or one from before
+        # a restart, that the inventory has not shown yet.
+        finished = self.__finished_drop_ids()
+        to_earn = [
+            drop for drop in campaign.watchable_drops() if str(drop.id) not in finished
+        ]
+        if not to_earn:
+            # The sync takes out a drop outside its dates: one that is over,
+            # or a quest's, whose window ended or is too short to finish it
+            # and which waits for the next. Not captured, if it was watched
+            # for and not finished.
+            ended = any(
+                (drop.dt_match is not True or drop.end_at <= now)
+                and drop.is_claimed is False
+                and drop.current_minutes_watched < drop.minutes_required
+                and drop.needs_subscription() is False
+                and str(drop.id) not in finished
+                for drop in previous.drops
+            )
+            return "out of time" if ended else None
+        if other_game:
+            return "other game"
+        listed = previous.id in stream.campaigns_ids
+        if synced is not None and listed:
+            return None
+        startable = [
+            drop for drop in to_earn if drop.has_preconditions_met is not False
+        ]
+        if not startable:
+            return "earlier drop"
+        if any(
+            timedelta(minutes=drop.minutes_required - drop.current_minutes_watched)
+            <= drop.end_at - now
+            for drop in startable
+        ):
+            return "not refreshed" if listed else "not listed"
+        return "out of time"
+
     @staticmethod
     def __running_campaign_entity(details, on_campaign=None):
         """The entity the campaign sync keeps for a campaign's details: None
@@ -19489,12 +19816,19 @@ class Twitch(object):
                         # yes! The streamer has the drops_tags enabled and we It's currently stream a game with campaign active!
                         # With 'campaigns_ids' we are also sure that this streamer have the campaign active.
                         # yes! The streamer has the drops_tags enabled and we It's currently stream a game with campaign active!
+                        # Read once: a channel check on another thread can
+                        # change both before the log line below gives its
+                        # reasons, which must be those of this choice.
+                        checked = SimpleNamespace(
+                            campaigns_ids=streamer.stream.campaigns_ids,
+                            game=getattr(streamer.stream, "game", None),
+                        )
                         current_campaigns = [
                             campaign
                             for campaign in (
-                                self.__campaign_for_stream(x, streamer.stream)
+                                self.__campaign_for_stream(x, checked)
                                 for x in campaigns
-                                if x.id in streamer.stream.campaigns_ids
+                                if x.id in checked.campaigns_ids
                             )
                             if campaign is not None and campaign.drops != []
                         ]
@@ -19507,7 +19841,7 @@ class Twitch(object):
                             previous_campaigns
                         )
                         current_signature = self.__campaign_signature(current_campaigns)
-                        game_label = self.__stream_game_label(streamer.stream)
+                        game_label = self.__stream_game_label(checked)
                         if (
                             previous_signature != current_signature
                             and is_drop_discovered(streamer)
@@ -19544,17 +19878,35 @@ class Twitch(object):
                                 )
                             elif previous_signature != "" and current_signature == "":
                                 # The closed quests were left out because
-                                # Twitch closed them; the other campaigns
+                                # Twitch closed them, others because the
+                                # channel left them with drops still to earn
+                                # (see __why_campaign_left), and the rest
                                 # because their drops were captured. Each is
                                 # named with its own reason.
                                 closed_campaign_ids = {
                                     campaign.id for campaign in closed_campaigns
                                 }
-                                captured_campaigns = [
-                                    campaign
-                                    for campaign in previous_campaigns
-                                    if campaign.id not in closed_campaign_ids
-                                ]
+                                captured_campaigns = []
+                                left_campaigns = {}
+                                for campaign in previous_campaigns:
+                                    if campaign.id in closed_campaign_ids:
+                                        continue
+                                    why = self.__why_campaign_left(
+                                        campaign, campaigns, checked
+                                    )
+                                    if why is None:
+                                        captured_campaigns.append(campaign)
+                                    else:
+                                        left_campaigns.setdefault(why, []).append(
+                                            campaign
+                                        )
+                                # A line that names the game the channel
+                                # switched to does not name it here too.
+                                switched = (
+                                    "other game" in left_campaigns
+                                    and game_label != "Unknown"
+                                )
+                                watched_for = "" if switched else f" for {game_label}"
                                 reasons = []
                                 if captured_campaigns:
                                     # Captured, or (master's #474) waiting
@@ -19565,12 +19917,28 @@ class Twitch(object):
                                     reasons.append(
                                         f"{reason} for {self.__describe_campaigns(captured_campaigns)}"
                                     )
+                                left_reasons = {
+                                    "other game": (
+                                        f"it switched to {game_label} and no longer offers"
+                                        if switched
+                                        else "it left the game and no longer offers"
+                                    ),
+                                    "not listed": "its last check no longer lists",
+                                    "out of time": "there is not enough time left to finish",
+                                    "earlier drop": "an earlier drop has to be earned first in",
+                                    "not refreshed": "the last campaign refresh left out",
+                                }
+                                reasons.extend(
+                                    f"{reason} {self.__describe_campaigns(left_campaigns[why])}"
+                                    for why, reason in left_reasons.items()
+                                    if why in left_campaigns
+                                )
                                 if closed_campaigns:
                                     reasons.append(
                                         f"{self.__describe_campaigns(closed_campaigns)} ended"
                                     )
                                 logger.info(
-                                    f"{Fore.RED}Stopped watching category channel {streamer.username} for {game_label} because {' and '.join(reasons)}{Fore.RESET}",
+                                    f"{Fore.RED}Stopped watching category channel {streamer.username}{watched_for} because {' and '.join(reasons)}{Fore.RESET}",
                                     extra={
                                         "event": Events.DROP_STATUS,
                                         **SKIP_NOTIFICATIONS,

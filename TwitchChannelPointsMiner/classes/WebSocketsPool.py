@@ -32,6 +32,9 @@ from TwitchChannelPointsMiner.utils import get_streamer, internet_connection_ava
 
 logger = logging.getLogger(__name__)
 
+# The user topic PubSub announces a channel's bonus claim on.
+CLAIMS_TOPIC = "community-points-user-v1"
+
 
 def _sent_at(message):
     """Twitch's send time of a PubSub message in epoch seconds, or None."""
@@ -287,6 +290,28 @@ class WebSocketsPool:
     - We recommend that a single client IP address establishes no more than 10 simultaneous connections.
     The two limits above are likely to be relaxed for approved third-party applications, as we start to better understand third-party requirements.
     """
+
+    def claims_push_available(self):
+        """Whether PubSub can deliver bonus claims now: a socket holding the
+        community-points-user-v1 topic is open, not reconnecting, and Twitch
+        didn't refuse the topic. True while no socket holds it (nothing is
+        expected from PubSub yet)."""
+        with self.topic_lock:
+            sockets = list(self.ws)
+        held = False
+        for websocket in sockets:
+            for topic in list(getattr(websocket, "topics", [])):
+                if getattr(topic, "topic", None) != CLAIMS_TOPIC:
+                    continue
+                held = True
+                if (
+                    websocket.is_opened is True
+                    and websocket.is_closed is False
+                    and websocket.is_reconnecting is False
+                    and str(topic) not in getattr(websocket, "refused_topics", ())
+                ):
+                    return True
+        return not held
 
     def submit(self, topic):
         # Channel topics only for channels that need them (eranio/pubsub_scope.py).
@@ -656,6 +681,21 @@ class WebSocketsPool:
         return True
 
     @staticmethod
+    def _note_listen_response(ws, response):
+        """Remember whether Twitch refused the topic a LISTEN asked for."""
+        nonces = getattr(ws, "listen_nonces", None)
+        refused = getattr(ws, "refused_topics", None)
+        if nonces is None or refused is None:
+            return
+        topic = nonces.pop(response.get("nonce"), None)
+        if topic is None:
+            return
+        if response.get("error"):
+            refused.add(topic)
+        else:
+            refused.discard(topic)
+
+    @staticmethod
     def on_open(ws):
         # run_forever() resets keep_running to True, so a close() that landed
         # before it started (end() racing a freshly started socket) is lost.
@@ -863,6 +903,8 @@ class WebSocketsPool:
     def on_message(ws, message):
         logger.debug(f"#{ws.index} - Received: {message.strip()}")
         response = json.loads(message)
+        if response.get("type") == "RESPONSE":
+            WebSocketsPool._note_listen_response(ws, response)
 
         if response["type"] == "MESSAGE":
             # We should create a Message class ...
@@ -870,15 +912,13 @@ class WebSocketsPool:
 
             # History dedupes points messages and redemptions itself, so it
             # sees them (and drop-progress channels) before the coarse filter
-            # below, which also drops a distinct message that shares a
-            # timestamp with the previous one.
+            # below, which drops a message that repeats the previous one's
+            # timestamp and identifier.
             WebSocketsPool._record_history(ws, message)
 
-            # Before the same filter: a WATCH payout sharing its timestamp
-            # with a CLAIM on the channel must still clear the unpaid watch
-            # time. Also before the tracking check further down, which
-            # returns for untracked discovered channels. A duplicate only
-            # clears it again.
+            # Before the tracking check further down, which returns for
+            # untracked discovered channels: their WATCH payouts must still
+            # clear the unpaid watch time. A duplicate only clears it again.
             if (
                 message.topic == "community-points-user-v1"
                 and message.type == "points-earned"
@@ -889,6 +929,7 @@ class WebSocketsPool:
 
             # If we have more than one PubSub connection, messages may be duplicated
             # Check the concatenation between message_type.top.channel_id
+            # (plus the drop or the payout, see Message.identifier)
             if (
                 ws.last_message_type_channel is not None
                 and ws.last_message_timestamp is not None
@@ -975,6 +1016,9 @@ class WebSocketsPool:
                                     reason_code, f"+{earned} - {reason_code}"
                                 )
                         elif message.type == "claim-available":
+                            from TwitchChannelPointsMiner.eranio import claims_route
+
+                            claims_route.note_push(message.data["claim"]["id"])
                             ws.twitch.claim_bonus(
                                 streamer,
                                 message.data["claim"]["id"],

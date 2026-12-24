@@ -25,6 +25,7 @@
         gotify_badge_gone: 'Meldung: Abzeichen nicht mehr schaffbar oder endet in 24 Stunden',
         gotify_disk: 'Meldung: Speicherplatz knapp (einmal am Tag)',
         gotify_transport: 'Meldung: Versandweg gewechselt oder zurück',
+        gotify_claims_route: 'Meldung: Bonus-Kisten, Weg gewechselt',
         gotify_priority_login: 'Priorität: Anmeldung ungültig',
         gotify_priority_watchdog: 'Priorität: Wächter-Alarm',
         gotify_priority_watchdog_clear: 'Priorität: Wächter-Entwarnung',
@@ -42,6 +43,9 @@
         gotify_priority_disk: 'Priorität: Speicherplatz',
         gotify_priority_transport: 'Priorität: Versandweg gewechselt',
         gotify_priority_transport_back: 'Priorität: Versandweg zurück',
+        gotify_priority_claims_route: 'Priorität: Bonus-Kisten, eigene Abfrage',
+        gotify_priority_claims_route_back: 'Priorität: Bonus-Kisten, wieder PubSub',
+        claims_route: 'Bonus-Kisten abholen',
         transport_auto: 'Automatischer Wechsel des Versandwegs',
         analytics_backup: 'Statistik-Datenbank wöchentlich sichern (sonntags nachts, letzte 4)',
         disk_warn_gb: 'Speicherplatz-Warnung ab (GB für Logs und Datenbank zusammen)',
@@ -113,6 +117,7 @@
     ENUM_LABELS.off = 'Aus (keine Liste)'; ENUM_LABELS.selection = 'Auswahl'; ENUM_LABELS.full = 'Vollständig';
     ENUM_LABELS.dark = 'Dunkel'; ENUM_LABELS.light = 'Hell';
     ENUM_LABELS.gql = 'GQL (wie die Twitch-Webseite)'; ENUM_LABELS.spade = 'Spade (alt)';
+    ENUM_LABELS.auto = 'Automatisch (empfohlen)'; ENUM_LABELS.push = 'Nur PubSub (bisheriger Weg)'; ENUM_LABELS.poll = 'Nur eigene Abfrage';
     ENUM_LABELS.hours = 'Stunden'; ENUM_LABELS.days = 'Tage';
     var PRIORITY_LABELS = {
         STREAK: 'Watch Streaks', DROPS: 'Drops', ORDER: 'Reihenfolge der Liste', FAVORITE: 'Favoriten',
@@ -141,6 +146,9 @@
         gotify_priority_badge_gone: PRIORITY_HINT,
         gotify_priority_transport: PRIORITY_HINT,
         gotify_priority_transport_back: PRIORITY_HINT,
+        gotify_priority_claims_route: PRIORITY_HINT,
+        gotify_priority_claims_route_back: PRIORITY_HINT,
+        claims_route: 'Wie der Miner die Bonus-Kisten (die Kiste mit Kanalpunkten im Chat) findet. Automatisch (Standard): zuerst der übliche Weg über Twitch PubSub. Fällt er aus oder meldet er nichts mehr, fragt der Miner die geschauten Kanäle selbst ab und wechselt später zurück, wenn PubSub wieder Kisten meldet. Nur PubSub: nie selbst fragen. Nur eigene Abfrage: jede Minute jeden geschauten Kanal fragen, mehr Anfragen an Twitch. Wirkt sofort.',
         transport_auto: 'Wenn Twitch den gewählten Weg annimmt, aber keine Punkte gutschreibt (mindestens 3 Kanäle in einer Stunde und kaum Gutschriften), wechselt der Miner ohne Neustart auf den anderen Weg und versucht den gewählten Weg nach 6, 12, dann 24 Stunden mit einem Probebetrieb von 30 Minuten erneut. Der gewählte Weg bleibt eingetragen.',
         gotify_priority_disk: PRIORITY_HINT,
         streams_watched: 'Kanäle für Punkte und Streaks. Der Drop-Platz kommt immer noch dazu.',
@@ -988,6 +996,21 @@
         return section;
     }
 
+    function claimsRouteText(status) {
+        if (!status || !status.mode) { return 'Noch nicht bekannt.'; }
+        var names = { push: 'PubSub', poll: 'eigene Abfrage' };
+        var text = 'Aktuell: ' + (names[status.active] || status.active) + '.';
+        if (status.mode === 'auto' && status.switched) {
+            text += ' Gewechselt seit ' + (status.since || 'unbekannt') + (status.reason ? ' (' + status.reason + ')' : '') + '.';
+        }
+        return text;
+    }
+
+    function claimsRouteSection(spec, settings) {
+        return groupSection('Bonus-Kisten abholen', 'live', 'update_eranio', subset(spec.update_eranio, ['claims_route']), settings.extras.eranio, null,
+            [el('p', { class: 'settings-note', text: claimsRouteText(view && view.claims_route) })], 'Zeigt den aktuell genutzten Weg. Die Einstellung wirkt sofort, ohne Neustart.');
+    }
+
     function guestSection(spec, settings) {
         var guestSpec = {};
         GUEST_KEYS.forEach(function (name) { guestSpec[name] = spec.update_eranio[name]; });
@@ -1061,7 +1084,7 @@
         if (name === 'streamers') { return [streamerSection(settings, spec)]; }
         if (name === 'points') {
             var priority = priorityEditor(spec.update_eranio, settings.extras.eranio.priority);
-            var eranioSection = groupSection('Auswahl und Streaks', 'restart', 'update_eranio', spec.update_eranio, settings.extras.eranio, ['priority', 'hide_channels_for_guests', 'show_logs', 'transport_auto'].concat(GUEST_KEYS, SYSTEM_KEYS), [el('div', { class: 'settings-subtitle', text: LABELS.priority }), priority], 'Welche Kanäle der Miner bevorzugt und wie Streaks geprüft werden. Die Serienrettung (Clip oder VOD) stellst du hier ein.');
+            var eranioSection = groupSection('Auswahl und Streaks', 'restart', 'update_eranio', spec.update_eranio, settings.extras.eranio, ['priority', 'hide_channels_for_guests', 'show_logs', 'transport_auto', 'claims_route'].concat(GUEST_KEYS, SYSTEM_KEYS), [el('div', { class: 'settings-subtitle', text: LABELS.priority }), priority], 'Welche Kanäle der Miner bevorzugt und wie Streaks geprüft werden. Die Serienrettung (Clip oder VOD) stellst du hier ein.');
             eranioSection.querySelector('.settings-actions button').onclick = function () {
                 var values = collect(eranioSection.querySelector('.settings-grid'), spec.update_eranio);
                 values.priority = priority.getOrder();
@@ -1072,6 +1095,7 @@
                 eranioSection,
                 groupSection('Versandweg der Zuschauzeit', 'restart', 'update_mine', transportSpec, settings.extras.mine, null, null, 'Wie die Zuschauzeit an Twitch gemeldet wird.'),
                 transportAutoSection(spec, settings),
+                claimsRouteSection(spec, settings),
                 groupSection('Standard für alle Streamer', 'restart', 'update_defaults', spec.update_defaults, settings.extras.defaults, ['make_predictions'], null, 'Gilt für jeden Streamer ohne eigene Angabe. Wetten stellst du im Reiter Wetten ein.')
             ];
         }

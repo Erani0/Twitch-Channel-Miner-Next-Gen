@@ -9795,6 +9795,17 @@ class Twitch(object):
         # every watched stream's (background) poll before the
         # minute-watched requests: an unexpected error there aborts
         # the rest of this cycle and must not skip them.
+        from TwitchChannelPointsMiner.eranio import drop_session
+
+        drop_session.refresh(
+            getattr(self, "stream_segment_watchers", None),
+            [streamers_snapshot[index].username for index in streamers_watching],
+            [
+                streamers_snapshot[index].username
+                for index in streamers_watching
+                if _is_drop_stream(index)
+            ],
+        )
         for index in streamers_watching:
             self._poll_stream_segments(
                 streamers_snapshot[index], _is_drop_stream(index)

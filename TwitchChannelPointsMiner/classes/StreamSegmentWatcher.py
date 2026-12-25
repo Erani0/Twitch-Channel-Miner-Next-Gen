@@ -126,6 +126,15 @@ class StreamSegmentWatcher(object):
             return True
         return self.broadcast_id == broadcast_id
 
+    def restart_session(self):
+        """Open the stream again with the next poll, like a reloaded player."""
+        if self.worker is not None and self.worker.is_alive():
+            return False
+        self.media_playlist = None
+        self.next_resolve_attempt = 0.0
+        self.last_sequence = None
+        return True
+
     def close(self):
         """Release pooled connections unless a poll is still using them."""
         if self.worker is None or not self.worker.is_alive():

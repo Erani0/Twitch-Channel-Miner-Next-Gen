@@ -20,6 +20,8 @@ import copy
 import logging
 import threading
 
+from TwitchChannelPointsMiner.eranio import quests
+
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 180
@@ -114,6 +116,8 @@ def apply_fresh(view):
     for drop in view.drops:
         value = minutes.get(str(getattr(drop, "id", "")))
         if value is None or getattr(drop, "is_claimed", False):
+            continue
+        if f"{view.id}#{getattr(drop, 'id', '')}" in quests.STATE.done_groups:
             continue
         required = getattr(drop, "minutes_required", 0) or 0
         if required and value > drop.current_minutes_watched:
@@ -282,6 +286,30 @@ def read_minutes(response, cid):
     return None
 
 
+def done_groups(response, cid):
+    """Ids of the groups Twitch reports as claimed or fulfilled."""
+    from TwitchChannelPointsMiner.eranio import quests
+
+    data = response.get("data") if isinstance(response, dict) else None
+    listed = data.get("channelDropCampaignsProgress") if isinstance(data, dict) else None
+    done = []
+    for campaign in listed if isinstance(listed, list) else []:
+        if not isinstance(campaign, dict) or str(campaign.get("id")) != cid:
+            continue
+        for group in campaign.get("rewardGroups") or []:
+            own = group.get("self") if isinstance(group, dict) else None
+            criteria = (group.get("progressCriteria") or {}) if own else {}
+            if criteria.get("isRepeatable") or criteria.get("repeatableConfig"):
+                continue
+            if (
+                isinstance(own, dict)
+                and own.get("status") in quests.DONE_STATUSES
+                and group.get("id")
+            ):
+                done.append(str(group["id"]))
+    return done
+
+
 def poll(gql, cid, channel_id, now):
     from TwitchChannelPointsMiner.eranio import channel_badges
     from TwitchChannelPointsMiner.utils.AttemptStrategy import AttemptStrategy
@@ -306,6 +334,9 @@ def poll(gql, cid, channel_id, now):
     if minutes is None:
         _fail(now, "fremde Antwort")
         return
+    from TwitchChannelPointsMiner.eranio import quests
+
+    quests.note_done(cid, done_groups(response, cid))
     with STATE.lock:
         STATE.failures = 0
         STATE.backoff_until = 0

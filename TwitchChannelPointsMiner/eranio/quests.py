@@ -141,6 +141,9 @@ class State:
         self.miner = None
         self.quests = {}
         self.found = {}
+        self.done_groups = set()
+        self.group_info = {}
+        self.minutes = {}
         self.details = {}
         self.last_refresh = 0
         self.claim_tries = {}
@@ -448,6 +451,77 @@ def _keep_claimed(quest, group_id, now):
         logger.debug("Quests: Abholung nicht dauerhaft notiert", exc_info=True)
 
 
+def note_done_ids(keys):
+    with STATE.lock:
+        STATE.done_groups.update(str(k) for k in keys)
+
+
+def note_done(campaign_id, group_ids):
+    with STATE.lock:
+        STATE.done_groups.update(f"{campaign_id}#{g}" for g in group_ids)
+
+
+def _keep_forward(quest):
+    """Claimed groups stay claimed, minutes of a one-time quest never fall.
+
+    A quest over several days is left alone: its claim counts for one day."""
+    if quest.repeating:
+        return
+    with STATE.lock:
+        for drop in quest.drops:
+            key = f"{quest.id}#{drop.id}"
+            if drop.is_claimed:
+                STATE.done_groups.add(key)
+            elif key in STATE.done_groups:
+                drop.is_claimed = True
+            if drop.minutes_required <= 0:
+                continue
+            if drop.is_claimed:
+                drop.current_minutes_watched = drop.minutes_required
+                STATE.minutes[key] = drop.minutes_required
+                continue
+            best = max(drop.current_minutes_watched, STATE.minutes.get(key, 0))
+            drop.current_minutes_watched = min(best, drop.minutes_required)
+            STATE.minutes[key] = drop.current_minutes_watched
+
+
+def apply_state(campaign_id, groups, quest=None, repeating=False):
+    """Book what an id query of a campaign says: claimed groups and minutes.
+
+    A quest over several days (known from the found quest, or told by the
+    caller for an old list entry) is left alone."""
+    if (quest is not None and quest.repeating) or repeating:
+        return
+    info = []
+    done = []
+    for group in groups:
+        if not isinstance(group, dict) or not group.get("id"):
+            continue
+        gid = str(group["id"])
+        own = group.get("self") if isinstance(group.get("self"), dict) else {}
+        criteria = group.get("progressCriteria") or {}
+        if criteria.get("isRepeatable") or criteria.get("repeatableConfig"):
+            continue
+        requirements = criteria.get("requirements") or {}
+        names = [
+            str(r.get("name"))
+            for r in group.get("rewards") or []
+            if isinstance(r, dict) and r.get("name")
+        ]
+        minutes = _count(requirements.get("minutesWatched"))
+        info.append({"id": gid, "minutes": minutes, "names": names})
+        if own.get("status") in DONE_STATUSES:
+            done.append(gid)
+        value = own.get("currentMinutesWatched")
+        if isinstance(value, int) and not isinstance(value, bool) and minutes:
+            with STATE.lock:
+                key = f"{campaign_id}#{gid}"
+                STATE.minutes[key] = max(STATE.minutes.get(key, 0), min(value, minutes))
+    with STATE.lock:
+        STATE.group_info[campaign_id] = info
+    note_done(campaign_id, done)
+
+
 def set_found(found):
     with STATE.lock:
         STATE.found = dict(found)
@@ -472,6 +546,7 @@ def patch_views(views, options=None):
         view.creator_off = False
         if quest is None:
             continue
+        _keep_forward(quest)
         view.quest = True
         view.sub_hint = quest.sub_label()
         if quest.repeating:

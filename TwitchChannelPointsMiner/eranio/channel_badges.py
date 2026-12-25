@@ -28,6 +28,9 @@ from TwitchChannelPointsMiner.eranio import online_check, quests
 logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 15 * 60
+STATE_INTERVAL_SECONDS = 3600
+STATE_FIRST_SECONDS = 180
+STATE_MAX = 20
 LIVE_DELAY_SECONDS = 90
 BATCH = 20
 BACKOFF_START_SECONDS = 30 * 60
@@ -54,6 +57,10 @@ class State:
     def reset(self):
         self.found = {}
         self.last_run = None
+        self.last_state = None
+        self.first_seen = None
+        self.state_running = False
+        self.asked_at = {}
         self.live_due = None
         self.backoff_until = 0
         self.failures = 0
@@ -193,8 +200,6 @@ def convert(campaign, logins, now_dt):
     quest = quests.build_quest(prepared, prepared, now_dt)
     if quest is None or not quest.channels:
         return None
-    if all(d.is_claimed for d in quest.drops):
-        return None
     for channel_id, login in list(quest.channels.items()):
         if not login and logins.get(channel_id):
             quest.channels[channel_id] = logins[channel_id]
@@ -287,3 +292,102 @@ def _merge(fresh, seen, now_dt):
             len(added),
             ", ".join(fresh[cid].name for cid in added),
         )
+
+
+def open_campaign_ids(carried=()):
+    """Campaigns with an open reward: the found ones and old list entries."""
+    with STATE.lock:
+        found = list(STATE.found.values())
+    ids = [q.id for q in found if any(not d.is_claimed for d in q.drops)]
+    return list(dict.fromkeys([*ids, *map(str, carried)]))
+
+
+def state_due(now):
+    with STATE.lock:
+        if STATE.state_running or now < STATE.backoff_until:
+            return False
+        if STATE.first_seen is None:
+            STATE.first_seen = now
+        if STATE.last_state is None:
+            return now - STATE.first_seen >= STATE_FIRST_SECONDS
+        return now - STATE.last_state >= STATE_INTERVAL_SECONDS
+
+
+def maybe_state(twitch, campaign_ids, now, enabled=True):
+    """Once an hour read the state of the known open campaigns by id, whether
+    their channel is live or not (at most STATE_MAX per run, the longest
+    unasked first). Returns whether a run was queued."""
+    if not enabled or getattr(twitch, "gql", None) is None:
+        return False
+    if not state_due(now) or not campaign_ids:
+        return False
+    with STATE.lock:
+        ids = sorted(campaign_ids, key=lambda c: STATE.asked_at.get(c, 0))[:STATE_MAX]
+        STATE.state_running = True
+        STATE.last_state = now
+
+    def job():
+        try:
+            read_states(twitch.gql, ids, now)
+        finally:
+            with STATE.lock:
+                STATE.state_running = False
+
+    queued = online_check.submit_job("campaign-state", job, 30)
+    if not queued:
+        with STATE.lock:
+            STATE.state_running = False
+            STATE.last_state = None
+    return queued
+
+
+def read_states(gql, ids, now):
+    from TwitchChannelPointsMiner.utils.AttemptStrategy import AttemptStrategy
+
+    operations = [
+        {
+            "operationName": "EranioCampaignState",
+            "query": (
+                "query EranioCampaignState($id: ID!) {"
+                "dropsCampaign(id: $id) {"
+                "id endAt rewardGroups {"
+                "id name self { status currentMinutesWatched grantCount } "
+                "progressCriteria { requirementType requirements { minutesWatched subs } } "
+                "rewards { name }"
+                "}"
+                "}"
+                "}"
+            ),
+            "variables": {"id": cid},
+        }
+        for cid in ids
+    ]
+    try:
+        responses = gql.post_gql_request_batch_raw(
+            "EranioCampaignState", operations, AttemptStrategy(attempts=1)
+        )
+    except Exception as error:
+        _fail(now, type(error).__name__)
+        return
+    if not isinstance(responses, list) or len(responses) != len(ids):
+        _fail(now, "unerwartete Antwort")
+        return
+    parsed = {}
+    for cid, response in zip(ids, responses):
+        data = response.get("data") if isinstance(response, dict) else None
+        campaign = data.get("dropsCampaign") if isinstance(data, dict) else None
+        if campaign is None and isinstance(data, dict):
+            continue
+        groups = campaign.get("rewardGroups") if isinstance(campaign, dict) else None
+        if not isinstance(groups, list):
+            _fail(now, "fremde Antwort")
+            return
+        parsed[cid] = groups
+    with STATE.lock:
+        STATE.failures = 0
+        STATE.backoff_until = 0
+        for cid in ids:
+            STATE.asked_at[cid] = now
+        found = dict(STATE.found)
+    for cid, groups in parsed.items():
+        quests.apply_state(cid, groups, found.get(cid))

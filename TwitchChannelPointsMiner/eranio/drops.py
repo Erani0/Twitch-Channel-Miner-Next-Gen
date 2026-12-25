@@ -687,6 +687,48 @@ def badge_pause(view, settings, today=None):
     return not (own.get("priority") or game.get("priority"))
 
 
+def _map_groups(cid, drops_list):
+    """Old entries have no group ids: match them by reward name, else minutes."""
+    info = list(quests.STATE.group_info.get(cid) or [])
+    used = {d["gruppe"] for d in drops_list if d.get("gruppe")}
+    for d in drops_list:
+        if d.get("gruppe"):
+            continue
+        free = [g for g in info if g["id"] not in used]
+        name = str(d.get("belohnung") or d.get("name") or "")
+        match = next((g for g in free if name and name in g["names"]), None)
+        if match is None:
+            same = [g for g in free if g["minutes"] == (d.get("minuten_noetig") or 0)]
+            match = same[0] if len(same) == 1 else None
+        if match is not None:
+            d["gruppe"] = match["id"]
+            used.add(match["id"])
+
+
+def _carried_done(entry):
+    """Marks an old list entry with what is known to be claimed. True when
+    nothing free is left to do."""
+    drops_list = [d for d in entry.get("drops") or [] if isinstance(d, dict)]
+    if not drops_list or entry.get("art") != "Quest":
+        return False
+    cid = str(entry.get("id") or "")
+    _map_groups(cid, drops_list)
+    for d in drops_list:
+        if d.get("gruppe") and f"{cid}#{d['gruppe']}" in quests.STATE.done_groups:
+            d["abgeholt"] = True
+            if d.get("minuten_noetig"):
+                d["minuten_aktuell"] = d["minuten_noetig"]
+    if all(d.get("abgeholt") for d in drops_list):
+        entry["status"] = "alles abgeholt"
+        entry["naechster_drop"] = "nichts mehr offen"
+        return True
+    if all(d.get("abgeholt") for d in drops_list if not d.get("abo_noetig")):
+        entry["status"] = "kostenlose Belohnung abgeholt, nur Abo-Belohnung offen"
+        entry["naechster_drop"] = "nur mit Abo"
+        return True
+    return False
+
+
 class DropFile:
     def __init__(self, path=DEFAULT_PATH):
         self.path = path
@@ -786,6 +828,9 @@ class DropFile:
             "order": order,
             "game_order": game_order,
             "options": read_options(data),
+            "done_groups": [
+                str(x) for x in (data.get("abgeholt") or []) if isinstance(x, str)
+            ][-2000:],
         }
 
     @staticmethod
@@ -1046,6 +1091,8 @@ class DropFile:
                 if end is not None and now > end:
                     if carried.get("status") != "alles abgeholt":
                         carried["status"] = "abgelaufen"
+                elif _carried_done(carried):
+                    pass
                 elif str(carried.get("status") or "").startswith(
                     ("heute erledigt", "alles abgeholt")
                 ):
@@ -1083,6 +1130,7 @@ class DropFile:
                 "hinweis": HINT,
                 "aktualisiert": local_text(now),
                 "einstellungen": write_options(settings.get("options") or {}),
+                "abgeholt": sorted(quests.STATE.done_groups)[-2000:],
                 "hinweise_selbstkontrolle": selfcheck.warnings_for_file(),
                 "jetzt": active,
                 "konten_geprueft": (
@@ -1213,6 +1261,7 @@ class DropFile:
                     "abo_noetig": d.requires_subscription,
                     "abos": getattr(d, "subs_required", 0) or 0,
                     "abgeholt": d.is_claimed,
+                    "gruppe": d.id,
                     "tage": getattr(d, "day_text", None),
                 }
                 for d in view.drops
@@ -1650,6 +1699,11 @@ def _status(view, live, blocked, now_utc):
         return "abgelaufen"
     if view.is_earnable() and view.unreachable(now_utc):
         return UNREACHABLE_STATUS
+    if view.quest_channel and view.drops and all(d.is_claimed for d in view.drops):
+        return "alles abgeholt"
+    if view.quest_channel and not view.watchable() and view.only_subscription():
+        if any(d.is_claimed for d in view.drops):
+            return "kostenlose Belohnung abgeholt, nur Abo-Belohnung offen"
     if not view.is_earnable():
         if view.account_connected is False:
             return "Konto nicht verbunden"
@@ -1954,8 +2008,34 @@ def _archive(views):
         logger.debug("Kampagnen-Archiv nicht fortgeschrieben", exc_info=True)
 
 
+def _carried_campaign_ids(now):
+    ids = []
+    stamp = datetime.utcfromtimestamp(now)
+    for cid, own in ((STATE.settings or {}).get("campaigns") or {}).items():
+        entry = own.get("entry") if isinstance(own, dict) else None
+        if not isinstance(entry, dict) or entry.get("art") != "Quest":
+            continue
+        if entry.get("status") in ("alles abgeholt", "abgelaufen", 'kostenlose Belohnung abgeholt, nur Abo-Belohnung offen'):
+            continue
+        end = DropFile._parse_end(entry.get("ende_utc"))
+        if end is None or end <= stamp:
+            continue
+        if any(d.get("tage") for d in entry.get("drops") or [] if isinstance(d, dict)):
+            continue
+        ids.append(str(cid))
+    return ids
+
+
 def _publish(twitch, campaigns, streamers, now):
     quests.refresh(twitch, now)
+    quests.note_done_ids((STATE.settings or {}).get("done_groups") or [])
+    channel_badges.maybe_state(
+        twitch,
+        channel_badges.open_campaign_ids(_carried_campaign_ids(now)),
+        now,
+        enabled=vorrang((STATE.settings or {}).get("options") or DEFAULT_OPTIONS).channel
+        != "normal",
+    )
     channel_badges.maybe_run(
         twitch,
         streamers,

@@ -3,8 +3,9 @@
 Short first: of the badges that can be reached on a live channel and can still
 be finished, the one with the fewest missing minutes comes first (a difference
 of up to ``NEAR_MINUTES`` is decided by the earlier end). A short badge
-(``SHORT_MINUTES`` missing at most) interrupts a long running one and the long
-one goes on afterwards; a running one that needs at most ``SHORT_MINUTES`` or
+(``SHORT_MINUTES`` missing at most), or one that needs at least ``LEAD_MINUTES``
+less than a long running one, interrupts it and the long one goes on
+afterwards (it does not take the place back while the shorter one is live); a running one that needs at most ``SHORT_MINUTES`` or
 only ``DONE_MINUTES`` more is not interrupted (unless the new one would
 expire). Twitch does not count every watched minute, so the minutes that are
 credited are measured per campaign and the missing minutes are divided by that
@@ -16,6 +17,7 @@ import threading
 NEAR_MINUTES = 15
 SHORT_MINUTES = 120
 DONE_MINUTES = 15
+LEAD_MINUTES = 120
 TIGHT_MINUTES = 90
 DEFAULT_SHARE = 0.85
 MIN_SHARE = 0.5
@@ -135,10 +137,15 @@ def order(ids, flag_of, sticky):
 
 def interrupts(new, running):
     """Whether ``new`` takes the place of the running campaign."""
-    if running.remaining <= DONE_MINUTES or new.remaining > SHORT_MINUTES:
+    if new.tight or running.remaining <= DONE_MINUTES:
         return False
-    if running.remaining > SHORT_MINUTES:
+    if running.remaining > SHORT_MINUTES and (
+        new.remaining <= SHORT_MINUTES
+        or running.remaining - new.remaining >= LEAD_MINUTES
+    ):
         return True
+    if new.remaining > SHORT_MINUTES:
+        return False
     would_expire = new.buffer is not None and new.buffer < running.effective
     spared = running.buffer is None or running.buffer >= new.effective
     return would_expire and spared

@@ -320,19 +320,32 @@ def md_escape(text):
     return "".join(out)
 
 
+IMAGE_CHECK_SECONDS = 5
 BADGE_IMAGE = re.compile(r"^(https://static-cdn\.jtvnw\.net/badges/v1/([^/?#]+))/[123]$")
+
+
+def delivers_image(address):
+    try:
+        with requests.get(address, timeout=IMAGE_CHECK_SECONDS, stream=True) as response:
+            kind = str(response.headers.get("Content-Type") or "")
+            return response.status_code == 200 and kind.startswith("image/")
+    except requests.RequestException:
+        return False
 
 
 def large_badge_image(image):
     """Twitch lists earned badges with the 18 pixel picture; ``/3`` is the largest (72 pixels).
-    ``gotify_badge_image_url`` names a server that delivers ``<address>/<id>`` larger than that."""
+    ``gotify_badge_image_url`` names a server that delivers ``<address>/<id>`` larger than that;
+    without an answer from it the picture comes from Twitch."""
 
     match = BADGE_IMAGE.match(image) if isinstance(image, str) else None
     if match is None:
         return image
     base = (_text("gotify_badge_image_url") or "").strip().rstrip("/")
     if base.lower().startswith(("http://", "https://")):
-        return f"{base}/{match.group(2)}"
+        own = f"{base}/{match.group(2)}"
+        if delivers_image(own):
+            return own
     return f"{match.group(1)}/3"
 
 

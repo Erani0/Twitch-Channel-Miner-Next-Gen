@@ -130,7 +130,7 @@
         gotify_url: 'Ohne Adresse und Token wird nichts gesendet. Es werden nur wichtige Dinge gemeldet, keine Erfolge.',
         gotify_token: 'Wird nie angezeigt. Leer lassen, um den gespeicherten Token zu behalten.',
         gotify_daily_time: 'Einmal täglich, mit den Zahlen des Vortags.',
-        gotify_badge_image_url: 'Twitch liefert Abzeichen höchstens 72 Pixel groß. Ein eigener Server kann sie unter <Adresse>/<Kennung> größer ausliefern. Leer = Bild von Twitch.',
+        gotify_badge_image_url: 'Twitch liefert Abzeichen höchstens 72 Pixel groß. Ein eigener Server kann sie unter <Adresse>/<Kennung> größer ausliefern. Leer oder nicht erreichbar = Bild von Twitch.',
         watchdog: 'Prüft, ob beim Zuschauen Punkte ankommen. Meldet nur einen Alarm je Vorfall und die Entwarnung.',
         gotify_priority_login: PRIORITY_HINT,
         gotify_priority_watchdog: PRIORITY_HINT,

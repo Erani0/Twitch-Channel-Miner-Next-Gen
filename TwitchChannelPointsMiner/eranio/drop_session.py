@@ -25,10 +25,19 @@ class State:
 STATE = State()
 
 
+def _main_channel(watching, drop_channels):
+    from TwitchChannelPointsMiner.eranio import drops
+
+    pick = drops.STATE.drop_pick
+    if pick and pick[0] in drop_channels and pick[0] in watching:
+        return pick[0]
+    return drop_channels[0] if len(drop_channels) == 1 else None
+
+
 def refresh(watchers, watching, drop_channels):
     """Returns the channel that was opened again, else None."""
+    drop = _main_channel(watching, drop_channels)
     with STATE.lock:
-        drop = drop_channels[0] if len(drop_channels) == 1 else None
         beside = {name for name in watching if name != drop}
         fresh = beside - STATE.beside
         STATE.beside = beside

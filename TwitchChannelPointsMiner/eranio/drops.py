@@ -647,7 +647,6 @@ class DropFile:
                 )
 
             result = sorted(order, key=key)
-        base = list(result)
         if options.get("badges_first", True):
             # Stable: inside a group the order stays as it was (own order or
             # the automatic one above).
@@ -669,7 +668,7 @@ class DropFile:
                 result = sorted(
                     result, key=lambda cid: (tier(cid), 0 if cid == sticky else 1)
                 )
-        first = [cid for cid in base if DropFile.has_priority(cid, info, settings)]
+        first = [cid for cid in order if DropFile.has_priority(cid, info, settings)]
         if first:
             chosen = set(first)
             result = first + [cid for cid in result if cid not in chosen]

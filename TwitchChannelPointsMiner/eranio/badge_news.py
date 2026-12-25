@@ -41,6 +41,9 @@ KEYWORDS = (
 )
 
 
+SEEN_LIMIT = 500
+
+
 class BadgeNewsState:
     def __init__(self):
         self.lock = threading.Lock()
@@ -49,6 +52,7 @@ class BadgeNewsState:
     def reset(self):
         self.path = None
         self.known = None  # None = nothing remembered yet (first look)
+        self.seen = {}
 
 
 STATE = BadgeNewsState()
@@ -186,6 +190,15 @@ def candidates(views):
     return found
 
 
+def remember(items):
+    """Keeps the facts of open badges: once credited, Twitch no longer lists the reward."""
+
+    for item in items:
+        STATE.seen[str(item.get("name") or "").strip().casefold()] = item
+    while len(STATE.seen) > SEEN_LIMIT:
+        STATE.seen.pop(next(iter(STATE.seen)))
+
+
 def _same_name(left, right):
     return str(left or "").strip().casefold() == str(right or "").strip().casefold() != ""
 
@@ -206,7 +219,7 @@ def find_item(name, views=None):
                     return item_of(view, drop)
         except Exception:
             logger.debug("Abzeichen-Suche fehlgeschlagen", exc_info=True)
-    return None
+    return STATE.seen.get(str(name or "").strip().casefold())
 
 
 def _now(sample):
@@ -266,7 +279,7 @@ def credited_text(name, item=None, when=None, markdown=False):
 
 
 def notify_item(item):
-    image = item.get("image")
+    image = notify.large_badge_image(item.get("image"))
     return notify.emit(
         KIND,
         message_text(item, markdown=bool(image)),
@@ -288,6 +301,7 @@ def check(views=None):
     if not views:
         return []
     items = candidates(views)
+    remember(items)
     reporting = notify.configured() and notify.switch_on(KIND)
     with STATE.lock:
         if STATE.known is None:

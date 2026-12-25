@@ -89,6 +89,7 @@ ERANIO_SPEC = {
 NOTIFY_SPEC = {
     "gotify_url": ("url", None),
     "gotify_token": ("secret", None),
+    "gotify_badge_image_url": ("url", None),
     "gotify_daily_time": ("time", notify_daily_default),
     "watchdog": ("bool", True),
     "watchdog_restart": ("bool", False),

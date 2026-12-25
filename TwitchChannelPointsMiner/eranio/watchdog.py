@@ -283,16 +283,21 @@ def check_badges(now=None):
     STATE.known_badges |= current
     images = getattr(twitch, "available_badge_images", None)
     images = images if isinstance(images, dict) else {}
+    titles = getattr(twitch, "available_badge_titles", None)
+    titles = titles if isinstance(titles, dict) else {}
     for name in fresh:
-        daily_summary.record_badge(name, now)
         try:
             item = badge_news.find_item(name)
         except Exception:
             item = None
-        image = images.get(name) or images.get(str(name).lower()) or (item or {}).get("image")
+        image = notify.large_badge_image(
+            images.get(name) or images.get(str(name).lower()) or (item or {}).get("image")
+        )
+        title = titles.get(name) or (item or {}).get("name") or name
+        daily_summary.record_badge(title, now)
         notify.emit(
             "badge",
-            notify.badge_text(name, item, now, markdown=bool(image)),
+            notify.badge_text(title, item, now, markdown=bool(image)),
             dedupe=f"badge:{name}",
             key=f"badge|{name}",
             image=image,

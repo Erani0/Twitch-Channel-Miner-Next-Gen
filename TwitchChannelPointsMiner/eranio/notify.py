@@ -21,6 +21,7 @@ import hashlib
 import logging
 import os
 import queue
+import re
 import threading
 import time
 
@@ -65,7 +66,7 @@ SWITCHES = sorted({value[0] for value in KINDS.values()})
 PRIORITY_KEYS = [value[1] for value in KINDS.values()]
 # Every key of ``ERANIO_CONFIG`` that belongs to this feature.
 CONFIG_KEYS = (
-    ("gotify_url", "gotify_token", "gotify_daily_time", "watchdog", "watchdog_restart")
+    ("gotify_url", "gotify_token", "gotify_daily_time", "gotify_badge_image_url", "watchdog", "watchdog_restart")
     + tuple(SWITCHES)
     + tuple(PRIORITY_KEYS)
 )
@@ -317,6 +318,22 @@ def md_escape(text):
     for char in str(text):
         out.append("\\" + char if char in "\\`*_{}[]()<>#+!|~" else char)
     return "".join(out)
+
+
+BADGE_IMAGE = re.compile(r"^(https://static-cdn\.jtvnw\.net/badges/v1/([^/?#]+))/[123]$")
+
+
+def large_badge_image(image):
+    """Twitch lists earned badges with the 18 pixel picture; ``/3`` is the largest (72 pixels).
+    ``gotify_badge_image_url`` names a server that delivers ``<address>/<id>`` larger than that."""
+
+    match = BADGE_IMAGE.match(image) if isinstance(image, str) else None
+    if match is None:
+        return image
+    base = (_text("gotify_badge_image_url") or "").strip().rstrip("/")
+    if base.lower().startswith(("http://", "https://")):
+        return f"{base}/{match.group(2)}"
+    return f"{match.group(1)}/3"
 
 
 def with_image(message, image):
@@ -681,7 +698,7 @@ def send_examples(now=None):
         return False, "Adresse und Token fehlen."
     sent = 0
     for kind, title, message in examples(now):
-        image = EXAMPLE_BADGE_IMAGE if kind in ("badge", "badge_new") else None
+        image = large_badge_image(EXAMPLE_BADGE_IMAGE) if kind in ("badge", "badge_new") else None
         if _enqueue(f"[Beispiel] {title}", message, priority_of(kind), image):
             sent += 1
     return sent > 0, f"{sent} Beispielmeldungen gesendet."

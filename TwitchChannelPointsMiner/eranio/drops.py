@@ -427,6 +427,23 @@ def followed_off(view, options):
     return bool(options.get("followed_only")) and not always_collected(view, options)
 
 
+def own_quest_channels(views, streamers):
+    """Channels of the campaigns that are followed or configured: they count
+    also when only followed channels are allowed."""
+    own = {
+        str(getattr(s, "channel_id", "") or "")
+        for s in streamers or []
+        if not is_drop_discovered(s)
+    }
+    return {
+        str(channel)
+        for v in views
+        if v.quest_channel
+        for channel in v.channels
+        if str(channel) in own
+    }
+
+
 def acronym(name):
     words = re.findall(r"[A-Za-z]+", str(name or ""))
     letters = "".join(word[0] for word in words[:3]).upper()
@@ -1424,7 +1441,8 @@ def mark_badges(twitch, views):
 
     Order of the sources: the reward type Twitch reports (DropInfo.badge), then
     the badge list of the miner, last the word "badge" in a reward or campaign
-    name (TITLE_FALLBACK).
+    name (TITLE_FALLBACK).  When Twitch names the type of every open reward and
+    none is a badge, it is no badge, whatever the names say.
     """
     rewards = getattr(twitch, "drop_badge_rewards", None)
     rewards = rewards if isinstance(rewards, list) else []
@@ -1433,6 +1451,8 @@ def mark_badges(twitch, views):
     for view in views:
         try:
             if view.is_badge or not view.open_drops():
+                continue
+            if all(getattr(d, "reward_types", None) for d in view.open_drops()):
                 continue
             if _catalog_badge(view, rewards, owned):
                 view.catalog_badge = True
@@ -1908,7 +1928,7 @@ def _publish(twitch, campaigns, streamers, now):
         reachable = [v for v in ranked if not followed_off(v, options)]
         STATE.quest_channels = {
             channel for v in reachable if v.quest_channel for channel in v.channels
-        }
+        } | own_quest_channels(ranked, streamers)
         STATE.quest_category_slugs = {
             slug for v in reachable if not v.quest_channel for slug in v.quest_slugs
         }

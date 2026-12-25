@@ -937,6 +937,15 @@ def wants_drop_slot(snapshot, unserved, now=None):
     )
 
 
+def badge_heal_mode():
+    try:
+        from TwitchChannelPointsMiner.eranio import badge_heal
+
+        return badge_heal.mode()
+    except Exception:
+        return None
+
+
 def badge_slot_locked():
     try:
         from TwitchChannelPointsMiner.eranio import drops
@@ -983,6 +992,13 @@ def apply(
             if index not in drop_holders
         ]
         pending_set = set(pending)
+        heal = badge_heal_mode()
+        if heal == "single" and drop_holders:
+            STATE.last_served = set()
+            return drop_holders[:1]
+        if heal == "pause" and pending:
+            STATE.last_served = {snapshot[i].username for i in pending[:2]}
+            return pending[:2]
         if STATE.max_parallel is None:
             streak_slots = max(0, streams_watched - len(drop_holders))
         else:

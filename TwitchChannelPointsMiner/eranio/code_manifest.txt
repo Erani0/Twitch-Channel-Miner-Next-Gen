@@ -80,6 +80,7 @@ TwitchChannelPointsMiner/eranio/analytics_store.py
 TwitchChannelPointsMiner/eranio/analytics_tool.py
 TwitchChannelPointsMiner/eranio/android.py
 TwitchChannelPointsMiner/eranio/awards.py
+TwitchChannelPointsMiner/eranio/badge_heal.py
 TwitchChannelPointsMiner/eranio/badge_news.py
 TwitchChannelPointsMiner/eranio/badge_order.py
 TwitchChannelPointsMiner/eranio/channel_badges.py

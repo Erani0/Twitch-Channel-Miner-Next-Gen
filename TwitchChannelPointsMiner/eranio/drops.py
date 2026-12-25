@@ -14,6 +14,7 @@ from TwitchChannelPointsMiner.classes.DropBadgeCatalog import badge_match_reason
 from TwitchChannelPointsMiner.classes.entities.Drop import utc_now
 from TwitchChannelPointsMiner.classes.entities.Streamer import is_drop_discovered
 from TwitchChannelPointsMiner.eranio import (
+    badge_heal,
     badge_order,
     channel_badges,
     channel_watch,
@@ -556,7 +557,69 @@ def measure_credit(views, now):
                 watchable, key=lambda d: d.minutes_required - d.current_minutes_watched
             )
             credited = closest.current_minutes_watched
-    badge_order.CREDIT.measure(view.id if credited is not None else None, credited, now)
+    if badge_heal.mode() == badge_heal.PAUSE:
+        view = None
+    badge_order.CREDIT.measure(
+        view.id if view is not None and credited is not None else None, credited, now
+    )
+
+
+def _streak_situation(streamers, pick_login, now):
+    from TwitchChannelPointsMiner.eranio import streak
+
+    if not streak.STATE.configured:
+        return False, False
+    online = {
+        getattr(s, "username", "")
+        for s in streamers or []
+        if getattr(s, "is_online", False) is True
+    }
+    open_tracks = [
+        t
+        for login, t in streak.STATE.tracks.items()
+        if login in online
+        and login != pick_login
+        and not t.done
+        and not t.gave_up
+    ]
+    urgent = any(
+        t.expires_at is not None and t.expires_at - now <= streak.URGENT_EXPIRY_SECONDS
+        for t in open_tracks
+    )
+    return bool(open_tracks), urgent
+
+
+def heal_badge(twitch, views, streamers, now):
+    pick = STATE.drop_pick
+    view = next((v for v in views if pick and v.id == pick[1]), None)
+    login = pick[0] if pick else None
+    watching = any(
+        getattr(s, "username", None) == login
+        and getattr(s, "is_online", False) is True
+        and getattr(s, "is_watching", False) is True
+        for s in streamers or []
+    )
+    streaks_open, urgent = _streak_situation(streamers, login, now)
+
+    def reopen(name):
+        watchers = getattr(twitch, "stream_segment_watchers", None) or {}
+        watcher = watchers.get(name)
+        if watcher is not None:
+            watcher.restart_session()
+
+    badge_heal.tick(view, login, watching, now, streaks_open, urgent, reopen)
+    if badge_heal.take_news():
+        STATE.dirty = True
+    if view is not None and getattr(view, "badge_stage", 0) in (1, 2) and view.channels:
+        channel_id = next(
+            (
+                str(getattr(s, "channel_id", ""))
+                for s in streamers or []
+                if getattr(s, "username", None) == login
+            ),
+            None,
+        )
+        badge_heal.maybe_poll(twitch, view.id, channel_id, now)
 
 
 def parse_day(text):
@@ -945,6 +1008,7 @@ class DropFile:
             and not v.unreachable()
             and not selfcheck.is_blocked(v.id)
             and not badge_pause(v, settings)
+            and not badge_heal.deferred(v.id)
         ]
 
     def write(self, views, settings, statuses=None, finished=None, active=None):
@@ -1216,6 +1280,7 @@ def configure(path=None, categories=None):
     channel_watch.reset()
     channel_badges.reset()
     badge_order.CREDIT.reset()
+    badge_heal.reset()
     STATE.file = DropFile(path or DEFAULT_PATH)
     STATE.categories = categories
     STATE.base_categories = list(categories) if categories is not None else []
@@ -1545,6 +1610,8 @@ def _build_views(twitch, campaigns):
     known = {v.id for v in views}
     views.extend(DropView(extra) for extra in quests.extra_campaigns(known))
     views = quests.patch_views(views, STATE.settings.get("options") or DEFAULT_OPTIONS)
+    for view in views:
+        badge_heal.apply_fresh(view)
     _fill_channel_logins(twitch, views)
     mark_badges(twitch, views)
     names = []
@@ -1570,6 +1637,9 @@ def _status(view, live, blocked, now_utc):
     if unlinked_off(view, (STATE.settings or {}).get("options")):
         return UNLINKED_OFF_STATUS
     settings = STATE.settings or {}
+    healing = badge_heal.status_text(view.id)
+    if healing and badge_heal.deferred(view.id):
+        return healing
     if badge_pause(view, settings):
         until = parse_day(settings["options"].get("priority_until"))
         when = f" bis {until.strftime('%d.%m.%Y')}" if until else ""
@@ -1596,7 +1666,9 @@ def _status(view, live, blocked, now_utc):
         return "Konto nicht verbunden"
     if view.id in live and view.game_slug in blocked:
         return "pausiert, kein Fortschritt beim Zuschauen"
-    return "läuft" if view.id in live else "gerade kein Live-Kanal"
+    if view.id in live:
+        return badge_heal.status_text(view.id) or "läuft"
+    return "gerade kein Live-Kanal"
 
 
 def _finished(views, now_utc):
@@ -1910,10 +1982,11 @@ def _publish(twitch, campaigns, streamers, now):
         settings = STATE.settings
         views = _build_views(twitch, list(campaigns or []))
         STATE.views = views
-        measure_credit(views, now)
         mark_channel_badges(
             views, _live_ids(streamers), settings.get("options") or DEFAULT_OPTIONS
         )
+        heal_badge(twitch, views, streamers, now)
+        measure_credit(views, now)
         _update_sticky(views)
         settings["sticky"] = sticky_holds(views, settings, now)
         finished = _finished(views, now_utc)

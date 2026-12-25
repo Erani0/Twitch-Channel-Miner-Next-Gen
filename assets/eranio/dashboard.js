@@ -754,7 +754,7 @@ function campaignFilterGroup(campaign) {
 
 function campaignGroup(campaign) {
     if (campaign.status === 'Creator-Quest ausgeschaltet') return 'creatoroff';
-    if (campaign.status === 'läuft') return 'running';
+    if (String(campaign.status || '').indexOf('läuft') === 0) return 'running';
     if (campaign.konto_verbunden === 'nein' || campaign.pausiert || campaign.status === 'nur mit Abo' || campaign.status === 'nichts per Zuschauen machbar') return 'action';
     if (campaign.tages_drop) return 'daily';
     if (campaign.status === 'gerade kein Live-Kanal') return 'waiting';

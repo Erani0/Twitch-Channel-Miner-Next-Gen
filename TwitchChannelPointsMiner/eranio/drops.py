@@ -13,7 +13,13 @@ from urllib.parse import urlparse
 from TwitchChannelPointsMiner.classes.DropBadgeCatalog import badge_match_reason
 from TwitchChannelPointsMiner.classes.entities.Drop import utc_now
 from TwitchChannelPointsMiner.classes.entities.Streamer import is_drop_discovered
-from TwitchChannelPointsMiner.eranio import channel_watch, quests, selfcheck
+from TwitchChannelPointsMiner.eranio import (
+    badge_order,
+    channel_badges,
+    channel_watch,
+    quests,
+    selfcheck,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +37,10 @@ HINT = [
     "Die Reihenfolge in 'kampagnen' ist die Arbeitsreihenfolge: was oben steht, wird zuerst abgearbeitet. Zum Umsortieren einen Eintrag einfach nach oben oder unten verschieben.",
     "abzeichen_zuerst (unter 'einstellungen', Standard true): Reihenfolge der Gruppen: 1. Abzeichen eines Spiels, 2. normale Drops, 3. Quests (auch mit Abzeichen als Belohnung), 4. Spielkonto nicht verbunden. Innerhalb dieser Gruppen gilt deine Reihenfolge. Auf false = nur deine Reihenfolge.",
     "dringlichkeit_zuerst (unter 'einstellungen', Standard true): In den Gruppen 2 und 3 kommt zuerst, was knapp wird (kleiner Puffer zwischen Restzeit bis zum Ende und nötigen Minuten); Kampagnen mit mehr als 240 Restminuten gehen hinter kürzere und geben ihren Platz alle 30 Minuten frei, wenn kürzere warten. Wirkt nur mit abzeichen_zuerst und innerhalb_spiel_automatisch.",
+    "Abschnitt Vorrang (unter 'einstellungen'): kanal_abzeichen und globale_abzeichen (normal, vor_drops, vor_allem; Standard vor_drops und normal) legen fest, wo kostenlose Abzeichen stehen, die man durch Zuschauen bekommt. normal = wie jede andere Kampagne, vor_drops = vor allen anderen Drops (zuerst das Abzeichen mit den wenigsten fehlenden Minuten, das noch zu schaffen ist; ein kurzes unterbricht ein langes, danach geht es dort weiter), vor_allem = zusätzlich vor Serien und Punkten: der Kanal behält seinen Platz und höchstens ein weiterer Kanal läuft daneben. Abos und verschenkte Abos zählen nie als kostenlos. andere_drops_pausieren (Standard false) lässt alle Kampagnen ohne kostenloses Abzeichen warten. vorrang_gilt (unbegrenzt oder bis_zum_tag) und vorrang_bis (Datum, z. B. 2027-01-05, der Tag zählt noch ganz mit): nach dem Datum gelten die Standardwerte von selbst. Fehlen die Schlüssel, gelten die Standardwerte. Dein vorrang bleibt immer darüber.",
     "vorrang: true (je Kampagne in 'kampagnen' oder je Spiel in 'spiele', Standard false): diese Kampagne bzw. alle aktiven Kampagnen des Spiels stehen vor allen Gruppen und vor der Dringlichkeit und werden ganz zu Ende gearbeitet, bevor andere drankommen; untereinander gilt die Reihenfolge der Liste. aktiv: false schaltet sie trotzdem aus.",
     "aktiv: false = wird ausgelassen, bei einer Kampagne oder unter 'spiele' für ein ganzes Spiel. Ein Spiel unter 'spiele' mit 'slug' (der Teil der Twitch-Adresse, z. B. grand-theft-auto-vi) wird bei jedem Durchlauf gezielt nach Drop-Kanälen durchsucht.",
+    "zeit_hinweis: steht nur bei kostenlosen Abzeichen mit knapper Zeit. Twitch rechnet nicht jede geschaute Minute an, der Miner misst den Anteil je Kampagne (Start 0,85) und rechnet damit.",
     "Die Datei wird jede Minute gelesen, Änderungen gelten ohne Neustart. Speicherst du sie fehlerhaft ab, repariert der Miner sie selbst und legt die fehlerhafte Fassung als drop_campaigns.fehlerhaft.json daneben.",
 ]
 
@@ -174,6 +182,9 @@ class DropView:
         self.repeating = any("(repeat " in str(d.name or "") for d in self.drops)
         self.catalog_badge = False
         self.link_url = None
+        self.channel_badge = None
+        self.badge_stage = 0
+        self.time_note = None
 
     def link_free(self):
         if self.quest or any(isinstance(d, quests.QuestDrop) for d in self.drops):
@@ -259,6 +270,17 @@ class DropView:
         buffer = (self.end_at - now).total_seconds() / 60 - left
         return buffer if buffer >= 0 else None
 
+    def free_channel_badge(self):
+        """A channel-bound campaign with a badge that watching earns for free."""
+        return bool(self.channels) and any(d.badge for d in self.watchable())
+
+    def free_badge_open(self):
+        """A free badge is still to earn by watching (channel or global)."""
+        watchable = self.watchable()
+        if any(d.badge for d in watchable):
+            return True
+        return bool(self.catalog_badge and watchable)
+
     def has_progress(self):
         return any(d.current_minutes_watched > 0 for d in self.open_drops())
 
@@ -290,6 +312,11 @@ DEFAULT_OPTIONS = {
     "auto_within_game": True,
     "linked_only": True,
     "followed_only": False,
+    "channel_badge_mode": "drops",
+    "global_badge_mode": "normal",
+    "pause_others": False,
+    "priority_scope": "unlimited",
+    "priority_until": "",
     "always_games": [],
 }
 DAILY_HOURS = 26
@@ -311,6 +338,18 @@ def empty_settings():
     }
 
 
+MODE_NAMES = {"normal": "normal", "drops": "vor_drops", "all": "vor_allem"}
+MODE_STAGE = {"normal": 0, "drops": 1, "all": 2}
+
+
+def mode_in(value, default):
+    text = str(value or "").strip().lower()
+    for mode, name in MODE_NAMES.items():
+        if text in (mode, name):
+            return mode
+    return default
+
+
 def read_options(data):
     raw = data.get("einstellungen") if isinstance(data, dict) else None
     raw = raw if isinstance(raw, dict) else {}
@@ -322,6 +361,13 @@ def read_options(data):
         "auto_within_game": as_bool(raw.get("innerhalb_spiel_automatisch"), True),
         "linked_only": as_bool(raw.get("nur_verbundene_konten"), True),
         "followed_only": as_bool(raw.get("nur_gefolgte_kanaele"), False),
+        "channel_badge_mode": mode_in(raw.get("kanal_abzeichen"), "drops"),
+        "global_badge_mode": mode_in(raw.get("globale_abzeichen"), "normal"),
+        "pause_others": as_bool(raw.get("andere_drops_pausieren"), False),
+        "priority_scope": (
+            "until" if str(raw.get("vorrang_gilt") or "").strip() == "bis_zum_tag" else "unlimited"
+        ),
+        "priority_until": str(raw.get("vorrang_bis") or "").strip(),
         "always_games": [
             str(item).strip()
             for item in (always if isinstance(always, list) else [])
@@ -338,6 +384,13 @@ def write_options(options):
         "innerhalb_spiel_automatisch": bool(options.get("auto_within_game", True)),
         "nur_verbundene_konten": bool(options.get("linked_only", True)),
         "nur_gefolgte_kanaele": bool(options.get("followed_only", False)),
+        "kanal_abzeichen": MODE_NAMES[mode_in(options.get("channel_badge_mode"), "drops")],
+        "globale_abzeichen": MODE_NAMES[mode_in(options.get("global_badge_mode"), "normal")],
+        "andere_drops_pausieren": bool(options.get("pause_others", False)),
+        "vorrang_gilt": (
+            "bis_zum_tag" if options.get("priority_scope") == "until" else "unbegrenzt"
+        ),
+        "vorrang_bis": str(options.get("priority_until") or "").strip(),
         "immer_sammeln": list(options.get("always_games") or []),
     }
 
@@ -429,7 +482,129 @@ def view_info(view, now=None):
         view.remaining_minutes(),
         view.tier,
         view.buffer_minutes(now),
+        getattr(view, "channel_badge", None),
     )
+
+
+def mark_channel_badges(views, live_ids, options, now=None):
+    """Flag the free badges that stand before the other drops and can still
+    be finished: a badge_order.Flag in ``channel_badge``, the stage (1 before drops, 2 before streaks and points) in ``badge_stage``.
+    Everything else, and every view with both stages on normal, gets None.
+    """
+    chosen = vorrang(options)
+    now = now or utc_now()
+    for view in views:
+        view.channel_badge = None
+        view.badge_stage = 0
+        view.time_note = None
+        if view.free_channel_badge():
+            stage = MODE_STAGE[chosen.channel]
+        elif not view.channels and view.free_badge_open():
+            stage = MODE_STAGE[chosen.globals]
+        else:
+            stage = 0
+        if not stage or view.unreachable(now):
+            continue
+        remaining = view.remaining_minutes()
+        flag = badge_order.make_flag(
+            view.id in live_ids,
+            remaining if remaining is not None else 10**9,
+            view.end_at,
+            now,
+            badge_order.CREDIT.share(view.id),
+        )
+        view.badge_stage = stage
+        view.channel_badge = flag
+        view.time_note = flag.note
+
+
+def _badge_flag(info, cid):
+    entry = info.get(cid)
+    return entry[5] if entry and len(entry) > 5 else None
+
+
+def channel_badge_order(ids, info, sticky):
+    return badge_order.order(ids, lambda cid: _badge_flag(info, cid), sticky)
+
+
+def measure_credit(views, now):
+    """Book the minutes Twitch credits for the campaign that is watched."""
+    pick = STATE.drop_pick
+    view = next((v for v in views if pick and v.id == pick[1]), None)
+    credited = None
+    if view is not None and view.channels:
+        watchable = view.watchable()
+        if watchable:
+            closest = min(
+                watchable, key=lambda d: d.minutes_required - d.current_minutes_watched
+            )
+            credited = closest.current_minutes_watched
+    badge_order.CREDIT.measure(view.id if credited is not None else None, credited, now)
+
+
+def parse_day(text):
+    text = str(text or "").strip()
+    for pattern in ("%Y-%m-%d", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(text, pattern).date()
+        except ValueError:
+            continue
+    return None
+
+
+def local_today():
+    from TwitchChannelPointsMiner.eranio import daily_summary
+
+    return datetime.now(daily_summary.zone()).date()
+
+
+def vorrang(options, today=None):
+    """The priority settings that count right now.
+
+    Past the day it is limited to (or with a date that is not one), the
+    default values apply again.
+    """
+    options = options or {}
+    values = SimpleNamespace(
+        channel=mode_in(options.get("channel_badge_mode"), "drops"),
+        globals=mode_in(options.get("global_badge_mode"), "normal"),
+        pause=bool(options.get("pause_others", False)),
+    )
+    if options.get("priority_scope") != "until":
+        return values
+    text = str(options.get("priority_until") or "").strip()
+    day = parse_day(text)
+    if day is None:
+        if text not in STATE.bad_dates:
+            STATE.bad_dates.add(text)
+            logger.warning(
+                "Drops: 'vorrang_bis' (%s) ist kein Datum (z. B. 2027-01-05), die Standardwerte gelten",
+                text or "leer",
+            )
+    elif (today or local_today()) <= day:
+        return values
+    return SimpleNamespace(channel="drops", globals="normal", pause=False)
+
+
+def badge_slot_locked():
+    """The running free badge is in the top stage: its channel keeps its
+    place and is not lent to a streak."""
+    if not STATE.configured or STATE.drop_pick is None:
+        return False
+    cid = STATE.drop_pick[1]
+    view = next((v for v in STATE.views if v.id == cid), None)
+    return view is not None and getattr(view, "badge_stage", 0) == 2
+
+
+def badge_pause(view, settings, today=None):
+    """True while other drops wait and this campaign has no free badge."""
+    if not vorrang(settings.get("options"), today).pause:
+        return False
+    if view.free_badge_open():
+        return False
+    own = (settings.get("campaigns") or {}).get(view.id, {})
+    game = (settings.get("games") or {}).get(view.game_name, {})
+    return not (own.get("priority") or game.get("priority"))
 
 
 class DropFile:
@@ -628,6 +803,7 @@ class DropFile:
     def arrange(order, info, settings):
         options = settings.get("options") or DEFAULT_OPTIONS
         result = list(order)
+        sticky = settings.get("sticky")
         if options.get("auto_within_game", True):
             games = []
             for cid in order:
@@ -657,7 +833,6 @@ class DropFile:
             # The campaign that is running keeps its place at the front of its
             # tier, so a restart or a new badge of the same tier does not pull
             # the miner away from a drop that is half done.
-            sticky = settings.get("sticky")
             if options.get("urgency_first", True) and options.get(
                 "auto_within_game", True
             ):
@@ -668,6 +843,12 @@ class DropFile:
                 result = sorted(
                     result, key=lambda cid: (tier(cid), 0 if cid == sticky else 1)
                 )
+        group = [cid for cid in result if _badge_flag(info, cid) is not None]
+        if group:
+            chosen = set(group)
+            result = channel_badge_order(group, info, sticky) + [
+                cid for cid in result if cid not in chosen
+            ]
         first = [cid for cid in order if DropFile.has_priority(cid, info, settings)]
         if first:
             chosen = set(first)
@@ -746,6 +927,7 @@ class DropFile:
             and v.is_earnable()
             and not v.unreachable()
             and not selfcheck.is_blocked(v.id)
+            and not badge_pause(v, settings)
         ]
 
     def write(self, views, settings, statuses=None, finished=None, active=None):
@@ -934,6 +1116,7 @@ class DropFile:
             "taeglich": view.daily,
             "creator_quest": view.quest_channel,
             "konto_verbunden": connected,
+            "zeit_hinweis": view.time_note,
             "konto_link": view.link_url if view.account_connected is False else None,
             "abzeichen": view.is_badge,
             "art": "Quest" if view.quest else "Drop-Kampagne",
@@ -1004,6 +1187,7 @@ class State:
         self.links_at = None
         self.links_force = False
         self.links_checked_at = None
+        self.bad_dates = set()
         self.lock = threading.RLock()
 
 
@@ -1013,6 +1197,8 @@ STATE = State()
 def configure(path=None, categories=None):
     STATE.reset()
     channel_watch.reset()
+    channel_badges.reset()
+    badge_order.CREDIT.reset()
     STATE.file = DropFile(path or DEFAULT_PATH)
     STATE.categories = categories
     STATE.base_categories = list(categories) if categories is not None else []
@@ -1363,6 +1549,11 @@ def _status(view, live, blocked, now_utc):
         return CREATOR_OFF_STATUS
     if unlinked_off(view, (STATE.settings or {}).get("options")):
         return UNLINKED_OFF_STATUS
+    settings = STATE.settings or {}
+    if badge_pause(view, settings):
+        until = parse_day(settings["options"].get("priority_until"))
+        when = f" bis {until.strftime('%d.%m.%Y')}" if until else ""
+        return f"wartet{when} (pausiert, solange kostenlose Abzeichen Vorrang haben)"
     if selfcheck.is_blocked(view.id):
         return "pausiert (Selbstkontrolle: kein Fortschritt bei Twitch)"
     if view.end_at and now_utc > view.end_at:
@@ -1611,6 +1802,10 @@ def sticky_holds(views, settings, now):
     view = next((v for v in views if v.id == sticky), None)
     if view is None or view.tier not in URGENCY_TIERS:
         return sticky
+    if getattr(view, "channel_badge", None) is not None:
+        return sticky
+    if vorrang(options).pause and view.free_badge_open():
+        return sticky
     if STATE.sticky_checked_for != sticky:
         STATE.sticky_checked_for = sticky
         STATE.sticky_next_check = now + RECHECK_SECONDS
@@ -1669,6 +1864,13 @@ def _archive(views):
 
 def _publish(twitch, campaigns, streamers, now):
     quests.refresh(twitch, now)
+    channel_badges.maybe_run(
+        twitch,
+        streamers,
+        now,
+        enabled=vorrang((STATE.settings or {}).get("options") or DEFAULT_OPTIONS).channel
+        != "normal",
+    )
     selfcheck.fetch(twitch, now)
     if STATE.file.changed():
         with STATE.lock:
@@ -1687,6 +1889,11 @@ def _publish(twitch, campaigns, streamers, now):
             STATE.dirty = True
         settings = STATE.settings
         views = _build_views(twitch, list(campaigns or []))
+        STATE.views = views
+        measure_credit(views, now)
+        mark_channel_badges(
+            views, _live_ids(streamers), settings.get("options") or DEFAULT_OPTIONS
+        )
         _update_sticky(views)
         settings["sticky"] = sticky_holds(views, settings, now)
         finished = _finished(views, now_utc)
@@ -1888,6 +2095,7 @@ EDITOR_FIELDS = (
     "endet",
     "kanaele",
     "konto_verbunden",
+    "zeit_hinweis",
 )
 
 
@@ -1990,9 +2198,35 @@ def apply_editor(payload):
             "auto_within_game",
             "linked_only",
             "followed_only",
+            "pause_others",
         ):
             if key in incoming:
                 options[key] = incoming[key] is True
+        for key, label in (
+            ("channel_badge_mode", "Kostenlose Kanal-Abzeichen"),
+            ("global_badge_mode", "Kostenlose globale Abzeichen"),
+        ):
+            if key in incoming:
+                mode = mode_in(incoming[key], None)
+                if mode is None:
+                    raise ValueError(f"{label}: Auswahl nicht erlaubt.")
+                options[key] = mode
+        if "priority_scope" in incoming:
+            scope = str(incoming["priority_scope"] or "")
+            if scope not in ("unlimited", "until"):
+                raise ValueError("Vorrang gilt: Auswahl nicht erlaubt.")
+            options["priority_scope"] = scope
+        if "priority_until" in incoming:
+            options["priority_until"] = str(incoming["priority_until"] or "").strip()[:20]
+        if options.get("priority_scope") == "until":
+            day = parse_day(options.get("priority_until"))
+            if day is None:
+                raise ValueError(
+                    "Vorrang gilt bis zum Tag: bitte ein Datum angeben (z. B. 05.01.2027)."
+                )
+            options["priority_until"] = day.strftime("%Y-%m-%d")
+        else:
+            options["priority_until"] = ""
         if isinstance(incoming.get("always_games"), list):
             options["always_games"] = [
                 str(item).strip()

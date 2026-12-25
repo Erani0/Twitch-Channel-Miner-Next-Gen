@@ -37,6 +37,8 @@ RETRY_PAUSE_SECONDS = 30 * 60
 NO_POINTS_MINUTES = 10
 NO_POINTS_PAUSE_SECONDS = 10 * 60
 MAX_ROUNDS = 4
+LATE_RETRY_PAUSE_SECONDS = 60 * 60
+BADGE_SLOT_LIMIT = 2
 STICKY_SLOT_MINUTES = 20
 SLOT_STEP_MAX_SECONDS = 300
 LOAN_MAX_SECONDS = 15 * 60
@@ -698,12 +700,14 @@ def watch_point_count(streamer):
 def end_round(track, now, reason, pause_seconds):
     track.gave_up = True
     if track.rounds >= MAX_ROUNDS:
-        track.retry_at = None
+        track.retry_at = now + LATE_RETRY_PAUSE_SECONDS
         logger.info(
-            "Streak bei %s %s, nach %d Versuchen endgültig aufgegeben",
+            "Streak bei %s %s, nach %d Versuchen, weiterer Versuch in %d Minuten "
+            "solange der Stream läuft",
             track.login,
             reason,
             track.rounds,
+            LATE_RETRY_PAUSE_SECONDS // 60,
         )
         return
     track.retry_at = now + pause_seconds
@@ -933,6 +937,15 @@ def wants_drop_slot(snapshot, unserved, now=None):
     )
 
 
+def badge_slot_locked():
+    try:
+        from TwitchChannelPointsMiner.eranio import drops
+
+        return drops.badge_slot_locked()
+    except Exception:
+        return False
+
+
 def apply(
     twitch,
     snapshot,
@@ -961,6 +974,9 @@ def apply(
             ):
                 update(streamer, now)
         drop_holders = [index for index in watching if is_drop_stream(index)]
+        badge_locked = bool(drop_holders) and badge_slot_locked()
+        if badge_locked and STATE.loan is not None:
+            end_loan(now)
         pending = [
             index
             for index in pending_order(snapshot, candidates, now)
@@ -977,7 +993,7 @@ def apply(
             snapshot,
             pending,
             unserved,
-            bool(drop_holders) and STATE.lend_drop_slot,
+            bool(drop_holders) and STATE.lend_drop_slot and not badge_locked,
             now,
         )
         lent = []
@@ -989,6 +1005,9 @@ def apply(
                 served.append(loan_index)
                 lent = drop_holders[:1]
                 drop_holders = drop_holders[1:]
+        if badge_locked:
+            served = served[: max(0, BADGE_SLOT_LIMIT - len(drop_holders))]
+            streams_watched = min(streams_watched, BADGE_SLOT_LIMIT)
         served_set = set(served)
         kept_drops = [i for i in drop_holders if i not in served_set]
         others = [

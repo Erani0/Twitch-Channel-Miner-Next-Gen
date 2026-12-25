@@ -2798,6 +2798,9 @@ class Twitch(object):
             # After both locks: two GQL requests, and the check already
             # handles the broadcast changing while they run.
             self.reconcile_watch_streak(streamer)
+            from TwitchChannelPointsMiner.eranio import channel_badges
+
+            channel_badges.note_live(streamer)
 
     def _check_streamer_online_locked(self, streamer):
         """Called under the refresh lock. Returns whether the streamer went

@@ -140,6 +140,7 @@ class State:
         self.configured = False
         self.miner = None
         self.quests = {}
+        self.found = {}
         self.details = {}
         self.last_refresh = 0
         self.claim_tries = {}
@@ -158,6 +159,116 @@ def configure(miner=None):
     STATE.miner = miner
 
 
+def build_quest(campaign, info, now):
+    campaign_id = str(campaign["id"])
+    info_groups = {
+        str(g.get("id")): g
+        for g in info.get("rewardGroups") or []
+        if isinstance(g, dict)
+    }
+    quest = Quest(campaign_id, campaign.get("name") or campaign_id)
+    if isinstance(info.get("game"), dict):
+        quest.game = dict(info["game"])
+    quest.end_at = _parse(info.get("endAt") or campaign.get("endAt"))
+    groups = [g for g in campaign.get("rewardGroups") or [] if isinstance(g, dict)]
+    seen = {str(g.get("id")) for g in groups}
+    groups += [g for gid, g in info_groups.items() if gid not in seen]
+    for group in groups:
+        if not isinstance(group, dict) or not group.get("id"):
+            continue
+        group_id = str(group["id"])
+        detail = info_groups.get(group_id) or {}
+        criteria = (
+            detail.get("progressCriteria") or group.get("progressCriteria") or {}
+        )
+        requirements = criteria.get("requirements") or {}
+        kind = criteria.get("requirementType")
+        minutes = _count(requirements.get("minutesWatched"))
+        subs = _count(requirements.get("subs"))
+        if kind == "WATCH" and minutes <= 0:
+            continue
+        if kind not in ("WATCH", "SUB"):
+            continue
+        own = group.get("self") or {}
+        status = own.get("status")
+        repeat = (group.get("progressCriteria") or {}).get("repeatableConfig")
+        times = max(_count((repeat or {}).get("repeatableTimes")), 1)
+        grants = _count(own.get("grantCount"))
+        claimed = status in DONE_STATUSES or grants >= times
+        if kind == "WATCH" and times > 1:
+            quest.repeating = True
+        window = own.get("currentWindow") or {}
+        expires = _parse(window.get("expiresAt"))
+        window_open = expires is None or expires > now
+        watched = _count(own.get("currentMinutesWatched")) if window_open else 0
+        next_at = _parse(own.get("nextEligibleAt"))
+        waiting = (next_at is not None and next_at > now) or (
+            kind == "WATCH" and minutes and watched >= minutes and not claimed
+        )
+        if status == "CLAIMABLE":
+            quest.claimable.append(group_id)
+            quest.grants[group_id] = grants
+            waiting = True
+        if waiting and not claimed:
+            until = next_at if next_at is not None and next_at > now else expires
+            if until is not None and until > now:
+                quest.next_at = (
+                    until if quest.next_at is None else min(quest.next_at, until)
+                )
+        rewards = [r for r in group.get("rewards") or [] if isinstance(r, dict)]
+        reward = rewards[0] if rewards else {}
+        quest_drop = QuestDrop(
+            group_id,
+            detail.get("name") or group.get("name") or reward.get("name"),
+            reward.get("name"),
+            reward.get("thumbnailURL"),
+            minutes if kind == "WATCH" else 0,
+            watched,
+            claimed,
+            subs if kind == "SUB" else 0,
+            waiting,
+        )
+        quest_drop.badge = any(
+            isinstance(r, dict) and r.get("distributionType") == "BADGE"
+            for source in (group, detail)
+            for r in source.get("rewards") or []
+        )
+        if kind == "WATCH" and times > 1:
+            quest_drop.repeat_times = times
+            quest_drop.repeat_done = min(grants, times)
+            quest_drop.goal_today = bool(
+                not claimed
+                and minutes
+                and (
+                    status == "CLAIMABLE"
+                    or watched >= minutes
+                    or (next_at is not None and next_at > now)
+                )
+            )
+            if claimed:
+                quest_drop.day_text = f"Alle {times} Tage erledigt"
+            else:
+                granted_today = next_at is not None and next_at > now
+                current = min(max(grants if granted_today else grants + 1, 1), times)
+                state = ", heute erledigt" if quest_drop.goal_today else ""
+                quest_drop.day_text = f"Tag {current} von {times}{state}"
+        quest.drops.append(quest_drop)
+        if kind == "WATCH":
+            for channel in criteria.get("channels") or []:
+                if isinstance(channel, dict) and channel.get("id"):
+                    quest.channels[str(channel["id"])] = str(
+                        channel.get("login") or ""
+                    ).lower()
+            for category in criteria.get("categories") or []:
+                if isinstance(category, dict):
+                    slug = _slugify(
+                        category.get("displayName") or category.get("name")
+                    )
+                    if slug and slug not in quest.category_slugs:
+                        quest.category_slugs.append(slug)
+    return quest if quest.drops else None
+
+
 def build_quests(inventory, details, now):
     quests = {}
     campaigns = (
@@ -170,113 +281,8 @@ def build_quests(inventory, details, now):
         if not isinstance(campaign, dict) or not campaign.get("id"):
             continue
         campaign_id = str(campaign["id"])
-        info = details.get(campaign_id) or {}
-        info_groups = {
-            str(g.get("id")): g
-            for g in info.get("rewardGroups") or []
-            if isinstance(g, dict)
-        }
-        quest = Quest(campaign_id, campaign.get("name") or campaign_id)
-        if isinstance(info.get("game"), dict):
-            quest.game = dict(info["game"])
-        quest.end_at = _parse(info.get("endAt") or campaign.get("endAt"))
-        groups = [g for g in campaign.get("rewardGroups") or [] if isinstance(g, dict)]
-        seen = {str(g.get("id")) for g in groups}
-        groups += [g for gid, g in info_groups.items() if gid not in seen]
-        for group in groups:
-            if not isinstance(group, dict) or not group.get("id"):
-                continue
-            group_id = str(group["id"])
-            detail = info_groups.get(group_id) or {}
-            criteria = (
-                detail.get("progressCriteria") or group.get("progressCriteria") or {}
-            )
-            requirements = criteria.get("requirements") or {}
-            kind = criteria.get("requirementType")
-            minutes = _count(requirements.get("minutesWatched"))
-            subs = _count(requirements.get("subs"))
-            if kind == "WATCH" and minutes <= 0:
-                continue
-            if kind not in ("WATCH", "SUB"):
-                continue
-            own = group.get("self") or {}
-            status = own.get("status")
-            repeat = (group.get("progressCriteria") or {}).get("repeatableConfig")
-            times = max(_count((repeat or {}).get("repeatableTimes")), 1)
-            grants = _count(own.get("grantCount"))
-            claimed = status in DONE_STATUSES or grants >= times
-            if kind == "WATCH" and times > 1:
-                quest.repeating = True
-            window = own.get("currentWindow") or {}
-            expires = _parse(window.get("expiresAt"))
-            window_open = expires is None or expires > now
-            watched = _count(own.get("currentMinutesWatched")) if window_open else 0
-            next_at = _parse(own.get("nextEligibleAt"))
-            waiting = (next_at is not None and next_at > now) or (
-                kind == "WATCH" and minutes and watched >= minutes and not claimed
-            )
-            if status == "CLAIMABLE":
-                quest.claimable.append(group_id)
-                quest.grants[group_id] = grants
-                waiting = True
-            if waiting and not claimed:
-                until = next_at if next_at is not None and next_at > now else expires
-                if until is not None and until > now:
-                    quest.next_at = (
-                        until if quest.next_at is None else min(quest.next_at, until)
-                    )
-            rewards = [r for r in group.get("rewards") or [] if isinstance(r, dict)]
-            reward = rewards[0] if rewards else {}
-            quest_drop = QuestDrop(
-                group_id,
-                detail.get("name") or group.get("name") or reward.get("name"),
-                reward.get("name"),
-                reward.get("thumbnailURL"),
-                minutes if kind == "WATCH" else 0,
-                watched,
-                claimed,
-                subs if kind == "SUB" else 0,
-                waiting,
-            )
-            quest_drop.badge = any(
-                isinstance(r, dict) and r.get("distributionType") == "BADGE"
-                for source in (group, detail)
-                for r in source.get("rewards") or []
-            )
-            if kind == "WATCH" and times > 1:
-                quest_drop.repeat_times = times
-                quest_drop.repeat_done = min(grants, times)
-                quest_drop.goal_today = bool(
-                    not claimed
-                    and minutes
-                    and (
-                        status == "CLAIMABLE"
-                        or watched >= minutes
-                        or (next_at is not None and next_at > now)
-                    )
-                )
-                if claimed:
-                    quest_drop.day_text = f"Alle {times} Tage erledigt"
-                else:
-                    granted_today = next_at is not None and next_at > now
-                    current = min(max(grants if granted_today else grants + 1, 1), times)
-                    state = ", heute erledigt" if quest_drop.goal_today else ""
-                    quest_drop.day_text = f"Tag {current} von {times}{state}"
-            quest.drops.append(quest_drop)
-            if kind == "WATCH":
-                for channel in criteria.get("channels") or []:
-                    if isinstance(channel, dict) and channel.get("id"):
-                        quest.channels[str(channel["id"])] = str(
-                            channel.get("login") or ""
-                        ).lower()
-                for category in criteria.get("categories") or []:
-                    if isinstance(category, dict):
-                        slug = _slugify(
-                            category.get("displayName") or category.get("name")
-                        )
-                        if slug and slug not in quest.category_slugs:
-                            quest.category_slugs.append(slug)
-        if quest.drops:
+        quest = build_quest(campaign, details.get(campaign_id) or {}, now)
+        if quest is not None:
             quests[campaign_id] = quest
     return quests
 
@@ -442,10 +448,21 @@ def _keep_claimed(quest, group_id, now):
         logger.debug("Quests: Abholung nicht dauerhaft notiert", exc_info=True)
 
 
+def set_found(found):
+    with STATE.lock:
+        STATE.found = dict(found)
+
+
+def merged_quests():
+    with STATE.lock:
+        merged = dict(STATE.found)
+        merged.update(STATE.quests)
+    return merged
+
+
 def patch_views(views, options=None):
     creators = (options or {}).get("creator_quests", True) is not False
-    with STATE.lock:
-        quests = dict(STATE.quests)
+    quests = merged_quests()
     for view in views:
         quest = quests.get(view.id)
         view.quest_channel = False
@@ -524,8 +541,7 @@ def ensure_streamers(logins):
 
 
 def extra_campaigns(known_ids):
-    with STATE.lock:
-        quests = list(STATE.quests.values())
+    quests = list(merged_quests().values())
     extra = []
     for quest in quests:
         if quest.id in known_ids or not quest.channel_quest:

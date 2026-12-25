@@ -825,6 +825,25 @@
         linked.checked = options.linked_only !== false;
         var followed = el('input', { type: 'checkbox' });
         followed.checked = options.followed_only === true;
+        var BADGE_MODES = [['normal', 'Normal einsortieren'], ['drops', 'Vor Drops'], ['all', 'Vor Drops, Serien und Punkten']];
+        function modeSelect(value) {
+            var select = el('select', {}, BADGE_MODES.map(function (entry) { return el('option', { value: entry[0], text: entry[1] }); }));
+            select.value = value;
+            return select;
+        }
+        function selectField(label, select, hintText) {
+            return el('label', { class: 'settings-field' }, [el('span', { text: label }), el('div', { class: 'select is-fullwidth' }, [select]), el('small', { class: 'settings-hint', text: hintText })]);
+        }
+        var channelMode = modeSelect(options.channel_badge_mode || 'drops');
+        var globalMode = modeSelect(options.global_badge_mode || 'normal');
+        var pauseOthers = el('input', { type: 'checkbox' });
+        pauseOthers.checked = options.pause_others === true;
+        var scope = el('select', {}, [el('option', { value: 'unlimited', text: 'unbegrenzt' }), el('option', { value: 'until', text: 'bis zum Tag' })]);
+        scope.value = options.priority_scope === 'until' ? 'until' : 'unlimited';
+        var untilDay = el('input', { type: 'date', class: 'input', value: options.priority_until || '' });
+        var untilField = el('label', { class: 'settings-field' }, [el('span', { text: 'Letzter Tag' }), untilDay, el('small', { class: 'settings-hint', text: 'Dieser Tag zählt noch ganz mit. Danach gelten die Standardwerte von selbst.' })]);
+        function showUntil() { untilField.style.display = scope.value === 'until' ? '' : 'none'; }
+        showUntil();
         var always = el('input', { type: 'text', class: 'input', value: (options.always_games || []).join(', '), placeholder: 'z. B. Pokemon Evolutions, Grand Theft Auto VI' });
         var gameList = el('ul', { class: 'drop-order-games' });
         var dirty = el('span', { class: 'settings-badge is-warn drop-order-dirty', text: 'nicht gespeichert' });
@@ -848,7 +867,7 @@
                 el('div', { class: 'drop-order-main' }, [
                     el('div', { class: 'drop-order-name' }, [el('span', { text: campaign.kampagne || campaign.id })].concat(isCurrentEntry(campaign, data.jetzt) ? [el('span', { class: 'settings-badge is-live', text: 'läuft jetzt auf ' + (data.jetzt.kanal || '') })] : [])),
                     el('div', { class: 'drop-order-tags' }, tags),
-                    el('small', { class: 'settings-hint', text: [campaign.status, campaign.naechster_drop, campaign.kanaele && campaign.kanaele.indexOf('nur ') === 0 ? 'Kanal: ' + campaign.kanaele.slice(4) : null].filter(Boolean).join(' · ') })
+                    el('small', { class: 'settings-hint', text: [campaign.status, campaign.zeit_hinweis, campaign.naechster_drop, campaign.kanaele && campaign.kanaele.indexOf('nur ') === 0 ? 'Kanal: ' + campaign.kanaele.slice(4) : null].filter(Boolean).join(' · ') })
                 ]),
                 el('label', { class: 'settings-field is-check drop-order-switch', title: 'Vorrang: wird vor allem anderen ganz zu Ende gearbeitet' }, [priority, el('span', { text: 'Vorrang' })]),
                 el('label', { class: 'settings-field is-check drop-order-switch' }, [active]),
@@ -901,6 +920,11 @@
         creator.addEventListener('change', changed);
         linked.addEventListener('change', changed);
         followed.addEventListener('change', changed);
+        channelMode.addEventListener('change', changed);
+        globalMode.addEventListener('change', changed);
+        pauseOthers.addEventListener('change', changed);
+        scope.addEventListener('change', function () { showUntil(); changed(); });
+        untilDay.addEventListener('change', changed);
         always.addEventListener('input', changed);
 
         function collectOrder() {
@@ -923,6 +947,8 @@
             return { order: order, active: active, priority: priority, games_active: gamesActive, games_priority: gamesPriority, options: {
                 badges_first: badges.checked, urgency_first: urgency.checked, creator_quests: creator.checked, auto_within_game: auto.checked,
                 linked_only: linked.checked, followed_only: followed.checked,
+                channel_badge_mode: channelMode.value, global_badge_mode: globalMode.value, pause_others: pauseOthers.checked,
+                priority_scope: scope.value, priority_until: untilDay.value,
                 always_games: always.value.split(',').map(function (part) { return part.trim(); }).filter(function (part) { return part; })
             } };
         }
@@ -933,6 +959,15 @@
 
         var content = section('Drop-Reihenfolge', 'live', [
             hints,
+            el('div', { class: 'settings-subtitle', text: 'Vorrang' }),
+            el('div', { class: 'settings-grid' }, [
+                selectField('Kostenlose Kanal-Abzeichen', channelMode, 'Einmalige Abzeichen eines Kanals, die man durch Zuschauen bekommt. „Vor Drops“: kurze zuerst, ein langes geht danach weiter. „Vor Drops, Serien und Punkten“: der Kanal behält seinen Platz, daneben läuft höchstens ein weiterer. „Normal einsortieren“: es wird nicht extra danach gesucht.'),
+                selectField('Kostenlose globale Abzeichen', globalMode, 'Abzeichen eines Spiels oder einer Twitch-Aktion, die man durch Zuschauen bekommt. Gleiche Stufen wie oben. Abos und verschenkte Abos zählen nie als kostenlos.'),
+                switchField(pauseOthers, 'Andere Drops solange pausieren', 'Alle Kampagnen ohne kostenloses Abzeichen warten. Der Platz geht an Punkte und Serien. Ein von dir gesetzter Vorrang bleibt gültig.'),
+                selectField('Gilt', scope, 'Unbegrenzt, oder bis zu einem Tag. Danach gelten die Standardwerte (Kanal-Abzeichen vor Drops, globale normal, nichts pausiert).'),
+                untilField
+            ]),
+            el('div', { class: 'settings-subtitle', text: 'Reihenfolge und Suche' }),
             el('div', { class: 'settings-grid' }, [
                 switchField(badges, 'Abzeichen zuerst', 'Reihenfolge der Gruppen: 1. Abzeichen eines Spiels, 2. normale Drops, 3. Quests (auch mit Abzeichen als Belohnung), 4. Spielkonto nicht verbunden. Innerhalb dieser Gruppen gilt deine Reihenfolge. Aus: nur deine Reihenfolge.'),
                 switchField(urgency, 'Dringendes zuerst, Kurzes vor Langem', 'Bei normalen Drops und Quests kommt zuerst, was knapp wird (wenig Zeit bis zum Ende im Vergleich zur nötigen Watchtime). Kampagnen, die noch sehr lange brauchen, belegen den Platz nicht, solange kürzere warten (alle 30 Minuten neu geprüft). Wirkt nur mit „Abzeichen zuerst“ und „Innerhalb eines Spiels automatisch ordnen“.'),

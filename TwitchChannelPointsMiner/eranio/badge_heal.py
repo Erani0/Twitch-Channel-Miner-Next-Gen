@@ -1,19 +1,17 @@
-"""Self healing for a running free channel badge.
+"""A running free channel badge is watched alone, streaks get fixed breaks.
 
-Twitch counts badge minutes for one stream of the account. While a channel
-badge is watched, its minutes are read about every three minutes
-(``DropChannelCampaignsProgress`` for that channel only). When the watching is
-assumed to run but no minute is added for ``STALL_SECONDS``:
+Twitch counts badge minutes for one stream of the account. With a second
+channel beside it the minutes come only now and then, whatever is opened last
+(measured 2026-12-25), alone they come one per minute. So:
 
-1. the channel is opened again,
-2. after ``SINGLE_AFTER_SECONDS`` more without a minute only this channel is
-   watched. This stays until minutes come again and for at least
-   ``SINGLE_MIN_SECONDS`` after that. Then open streaks may take both places
-   for at most ``PAUSE_SECONDS`` (without the badge channel), then the badge
-   channel is alone again,
-3. after ``RETRY_NORMAL_SECONDS`` the normal way is tried again. When even
-   the single stage brings no minute within ``GIVE_UP_SECONDS`` the campaign
-   waits ``DEFER_SECONDS`` and is reported once.
+1. the badge channel is watched alone for ``SINGLE_MIN_SECONDS``,
+2. then open streaks take both places for at most ``PAUSE_SECONDS``. A streak
+   that would expire may have its break after ``URGENT_MIN_SECONDS``. There is
+   no break when the badge needs at most ``NEAR_DONE_MINUTES`` more,
+3. the minutes are read about every three minutes
+   (``DropChannelCampaignsProgress`` for that channel only). Without a new one
+   for ``STALL_SECONDS`` the channel is opened again, after ``GIVE_UP_SECONDS``
+   the campaign waits ``DEFER_SECONDS`` and is reported once.
 
 Nothing is decided on a missing or failed read.
 """
@@ -27,11 +25,10 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 180
 FRESH_VALID_SECONDS = 6 * 60
 STALL_SECONDS = 12 * 60
-SINGLE_AFTER_SECONDS = 8 * 60
 SINGLE_MIN_SECONDS = 40 * 60
 PAUSE_SECONDS = 15 * 60
-RETRY_NORMAL_SECONDS = 3 * 3600
-GIVE_UP_SECONDS = 20 * 60
+URGENT_MIN_SECONDS = 20 * 60
+GIVE_UP_SECONDS = 25 * 60
 DEFER_SECONDS = 2 * 3600
 NEAR_DONE_MINUTES = 15
 BACKOFF_START_SECONDS = 30 * 60
@@ -61,10 +58,8 @@ class State:
         self.minutes = None
         self.gain_at = 0.0
         self.last_tick = 0.0
-        self.stage = 0
-        self.stage1_at = 0.0
-        self.stage2_at = 0.0
-        self.resume_at = None
+        self.reopened = False
+        self.resume_at = 0.0
         self.phase = None
         self.phase_at = 0.0
 
@@ -95,7 +90,7 @@ def deferred(cid):
 
 def status_text(cid):
     if STATE.cid == cid and STATE.phase == SINGLE:
-        return "läuft, schaut nur diesen Kanal, bis wieder Minuten zählen"
+        return "läuft, wird allein geschaut, damit jede Minute zählt"
     if STATE.cid == cid and STATE.phase == PAUSE:
         return "läuft, kurze Serienpause, danach wieder nur dieser Kanal"
     until = STATE.deferred.get(str(cid))
@@ -141,8 +136,7 @@ def _log(text, *args):
 def _clear(now):
     STATE.cid = None
     STATE.minutes = None
-    STATE.stage = 0
-    STATE.resume_at = None
+    STATE.reopened = False
     STATE.phase = None
     STATE.last_tick = now
 
@@ -167,12 +161,15 @@ def tick(view, login, watching, now, streaks_open=False, urgent=False, reopen=No
             return
         minutes = current_minutes(view)
         if STATE.cid != view.id or minutes is None:
+            if STATE.cid != view.id:
+                _log("%s wird allein geschaut, damit jede Minute zählt", login)
             STATE.cid = view.id
             STATE.minutes = minutes
             STATE.gain_at = now
-            STATE.stage = 0
-            STATE.resume_at = None
-            STATE.phase = None
+            STATE.reopened = False
+            STATE.resume_at = now
+            STATE.phase = SINGLE
+            STATE.phase_at = now
             STATE.last_tick = now
             return
         elapsed = max(0.0, now - STATE.last_tick)
@@ -183,76 +180,55 @@ def tick(view, login, watching, now, streaks_open=False, urgent=False, reopen=No
                 STATE.phase = SINGLE
                 STATE.phase_at = now
                 STATE.resume_at = now
+                STATE.reopened = False
                 _log("Serienpause vorbei, %s wird wieder allein geschaut", login)
             return
         if minutes > STATE.minutes:
             STATE.minutes = minutes
             STATE.gain_at = now
-            if STATE.stage == 1:
-                STATE.stage = 0
+            if STATE.reopened:
                 _log("Minuten zählen bei %s wieder", login)
-            if STATE.stage == 2 and STATE.resume_at is None:
-                STATE.resume_at = now
-                _log("Minuten zählen bei %s wieder, bleibt noch allein", login)
-            if STATE.stage != 2:
-                return
-        if not fresh_valid(view.id, now):
+            STATE.reopened = False
+        elif not fresh_valid(view.id, now):
             STATE.gain_at += elapsed
+        elif now - STATE.gain_at >= GIVE_UP_SECONDS:
+            _defer(view, now)
             return
-        if STATE.stage == 0:
-            if now - STATE.gain_at >= STALL_SECONDS:
-                STATE.stage = 1
-                STATE.stage1_at = now
-                _log(
-                    "bei %s seit %d Minuten keine neue Minute, Kanal wird neu geöffnet",
-                    login,
-                    (now - STATE.gain_at) // 60,
-                )
-                if reopen is not None:
-                    reopen(login)
-            return
-        if STATE.stage == 1:
-            if now - max(STATE.gain_at, STATE.stage1_at) >= SINGLE_AFTER_SECONDS:
-                STATE.stage = 2
-                STATE.stage2_at = now
-                STATE.resume_at = None
-                STATE.phase = SINGLE
-                STATE.phase_at = now
-                _log(
-                    "bei %s zählen weiter keine Minuten, es wird nur noch dieser Kanal geschaut",
-                    login,
-                )
-            return
-        if now - STATE.stage2_at >= RETRY_NORMAL_SECONDS:
-            _log("%s: der normale Weg wird erneut versucht", login)
-            STATE.stage = 0
-            STATE.phase = None
-            STATE.gain_at = now
-            STATE.resume_at = None
-            return
-        if STATE.resume_at is None:
-            if now - STATE.stage2_at >= GIVE_UP_SECONDS:
-                STATE.deferred[view.id] = now + DEFER_SECONDS
-                text = (
-                    f"{getattr(view, 'display_name', view.name)}: Twitch zählt auch bei "
-                    "einem einzigen Kanal keine Minuten, die Kampagne wird 2 Stunden zurückgestellt"
-                )
-                _log("%s", text)
-                try:
-                    from TwitchChannelPointsMiner.eranio import selfcheck
-
-                    selfcheck.warn(text, now, key=f"heal:{view.id}")
-                except Exception:
-                    logger.debug("Meldung nicht möglich", exc_info=True)
-                _clear(now)
-            return
+        elif now - STATE.gain_at >= STALL_SECONDS and not STATE.reopened:
+            STATE.reopened = True
+            _log(
+                "bei %s seit %d Minuten keine neue Minute, Kanal wird neu geöffnet",
+                login,
+                (now - STATE.gain_at) // 60,
+            )
+            if reopen is not None:
+                reopen(login)
         remaining = view.remaining_minutes()
-        near_done = remaining is not None and remaining <= NEAR_DONE_MINUTES
-        waited = now - STATE.resume_at >= SINGLE_MIN_SECONDS
-        if streaks_open and not near_done and (waited or urgent):
+        if not streaks_open or (
+            remaining is not None and remaining <= NEAR_DONE_MINUTES
+        ):
+            return
+        alone = now - STATE.resume_at
+        if alone >= SINGLE_MIN_SECONDS or (urgent and alone >= URGENT_MIN_SECONDS):
             STATE.phase = PAUSE
             STATE.phase_at = now
-            _log("%s: kurze Serienpause für offene Serien", login)
+            _log("%s: Pause für offene Serien", login)
+
+
+def _defer(view, now):
+    STATE.deferred[view.id] = now + DEFER_SECONDS
+    text = (
+        f"{getattr(view, 'display_name', view.name)}: Twitch zählt auch bei "
+        "einem einzigen Kanal keine Minuten, die Kampagne wird 2 Stunden zurückgestellt"
+    )
+    _log("%s", text)
+    try:
+        from TwitchChannelPointsMiner.eranio import selfcheck
+
+        selfcheck.warn(text, now, key=f"heal:{view.id}")
+    except Exception:
+        logger.debug("Meldung nicht möglich", exc_info=True)
+    _clear(now)
 
 
 def due_poll(now):

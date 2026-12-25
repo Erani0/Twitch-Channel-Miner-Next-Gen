@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-__version__ = "3.3.35"  # x-release-please-version
+__version__ = "3.3.36"  # x-release-please-version
 
 from .TwitchChannelPointsMiner import TwitchChannelPointsMiner
 from .eranio import TwitchChannelPointsMiner

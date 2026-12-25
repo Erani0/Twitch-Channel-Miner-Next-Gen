@@ -3,8 +3,9 @@
 Since 2026-10-07 Twitch only advances time-based Drop progress while a
 stream's media segments are being requested the way a player does; the
 minute-watched spade event on its own no longer earns watch time. This polls
-the stream's HLS media playlist and sends a HEAD request for every segment it
-has not requested yet, so no audio or video body is downloaded.
+the stream's HLS media playlist and downloads every segment it has not loaded
+yet in the smallest picture size (about 100 MB per hour and channel). The data
+is thrown away at once.
 
 The approach mirrors the current fixes in Alorf/TwitchDropsBot#48 and
 rangermix/TwitchDropsMiner#164.
@@ -28,6 +29,7 @@ MASTER_PLAYLIST_URL = "https://usher.ttvnw.net/api/channel/hls/{login}.m3u8"
 POLL_INTERVAL_SECONDS = 10
 PLAYLIST_TIMEOUT = (5, 15)
 SEGMENT_TIMEOUT = (3, 10)
+CHUNK_BYTES = 64 * 1024
 # A signed playlist URL expires and a restarted stream gets new ones; only
 # re-resolve at most this often after a failed attempt.
 RESOLVE_RETRY_SECONDS = 60
@@ -46,7 +48,7 @@ SEEN_SEGMENT_LIMIT = 256
 
 
 class StreamSegmentWatcher(object):
-    """Polls one watched stream's media playlist and HEADs new segments.
+    """Polls one watched stream's media playlist and loads new segments.
 
     A single instance tracks a single (username, broadcast) pair. Its owner
     calls ``start_poll`` on the existing watch cadence, which runs ``poll`` on
@@ -75,6 +77,7 @@ class StreamSegmentWatcher(object):
         "playlist_lengths",
         "worker",
         "session",
+        "bytes_loaded",
     ]
 
     def __init__(self, username, gql, user_agent, broadcast_id=None):
@@ -91,6 +94,7 @@ class StreamSegmentWatcher(object):
         # Insertion-ordered so the oldest segment is evicted first.
         self.seen_segments = OrderedDict()
         self.segments_requested = 0
+        self.bytes_loaded = 0
         self.segments_failed = 0
         self.polls_failed = 0
         self.reported_stall = False
@@ -234,7 +238,7 @@ class StreamSegmentWatcher(object):
             if segment in self.seen_segments:
                 continue
 
-            status = self._head(segment)
+            status = self._load_segment(segment)
             if status is not None and 200 <= status < 300:
                 self._remember(segment)
                 self.segments_requested += 1
@@ -324,9 +328,10 @@ class StreamSegmentWatcher(object):
         if not variants:
             self.last_failure = "master playlist had no variants"
             return None
-        # The last variant is normally audio-only or the lowest bitrate; only
-        # HEAD requests follow it, so the exact choice barely matters.
-        return variants[-1]
+        # The last variant is the smallest one; a sound only variant is not
+        # watching, so it is taken only when nothing else is offered.
+        pictures = [url for url in variants if "audio_only" not in url]
+        return (pictures or variants)[-1]
 
     def _measure_window(self, text, length):
         """Count segments that left the playlist window between two polls."""
@@ -458,14 +463,16 @@ class StreamSegmentWatcher(object):
             logger.debug("Stream playlist request failed (%s)", type(error).__name__)
             return None
 
-    def _head(self, url):
+    def _load_segment(self, url):
+        """Download one segment like a player does and throw the data away."""
         try:
-            # HEAD does not follow redirects by default; follow them so a CDN
-            # redirect to an edge node still reaches (and counts) the segment.
-            response = self.session.head(
-                url, timeout=SEGMENT_TIMEOUT, allow_redirects=True
-            )
-            return response.status_code
+            with self.session.get(
+                url, timeout=SEGMENT_TIMEOUT, allow_redirects=True, stream=True
+            ) as response:
+                if 200 <= response.status_code < 300:
+                    for chunk in response.iter_content(CHUNK_BYTES):
+                        self.bytes_loaded += len(chunk)
+                return response.status_code
         except requests.exceptions.RequestException as error:
             logger.debug("Stream segment request failed (%s)", type(error).__name__)
             return None

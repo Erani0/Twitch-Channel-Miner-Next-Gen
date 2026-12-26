@@ -266,6 +266,8 @@ def clear_next_stream(login):
     with STATE.lock:
         if STATE.next_stream.pop(login, None) is not None:
             _save()
+            return True
+    return False
 
 
 # -- requests ------------------------------------------------------------------------
@@ -621,7 +623,12 @@ def collect_jobs(client, candidates, now):
             logger.debug("Streak-Schutz %s: Abfrage fehlgeschlagen: %s", login, error)
             continue
         if milestone.state == "ACTIVE":
-            clear_next_stream(login)
+            if clear_next_stream(login):
+                logger.info(
+                    "Streak bei %s ist wieder aktiv (Wert %s), Schutz vermerkt",
+                    login,
+                    milestone.value if milestone.value is not None else "?",
+                )
             continue
         missed = _open_missed(milestone, now)
         if milestone.state != "SUSPENDED" or not missed:

@@ -362,7 +362,17 @@ def chain_from_cache(login, now):
     start = latest.started_at
     claimed = latest.claimed
     for previous in reversed(sessions[:-1]):
-        gap = 0 if previous.ended_at is None else start - previous.ended_at
+        if previous.ended_at is None:
+            gap = 0
+        elif (
+            getattr(previous, "ended_seen_live", False) is not True
+            and not is_synthetic_broadcast_id(previous.broadcast_id)
+        ):
+            # An end that was only noticed (the next broadcast appeared) says
+            # nothing about the real pause: it never joins two streams.
+            break
+        else:
+            gap = start - previous.ended_at
         if gap >= STATE.min_gap_seconds:
             break
         start = min(start, previous.started_at)
@@ -387,6 +397,16 @@ def new_track(streamer, now):
     return track
 
 
+def went_online_since(streamer, track):
+    """The channel came online after the track was last updated: after a long
+    pause that always means a new stream, even if the object still carries the
+    data of the previous one."""
+    online_at = getattr(streamer, "online_at", None)
+    if isinstance(online_at, bool) or not isinstance(online_at, (int, float)):
+        return False
+    return online_at > track.last_seen
+
+
 def update(streamer, now=None):
     now = time.time() if now is None else now
     login = streamer.username
@@ -399,9 +419,12 @@ def update(streamer, now=None):
     elif (
         broadcast_id is not None
         and track.current_broadcast_id is not None
-        and str(broadcast_id) != track.current_broadcast_id
         and not is_synthetic_broadcast_id(track.current_broadcast_id)
         and now - track.last_seen >= STATE.min_gap_seconds
+        and (
+            str(broadcast_id) != track.current_broadcast_id
+            or went_online_since(streamer, track)
+        )
     ):
         warn_unconfirmed(track)
         track = Track(login=login, logical_start=now)

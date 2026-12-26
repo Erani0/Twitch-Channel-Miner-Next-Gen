@@ -102,6 +102,8 @@ class TwitchChannelPointsMiner(BaseMiner):
         streamer_settings=None,
         watch_streak_max_parallel: int | None = None,
         watch_streak_min_offline_seconds: int = MIN_OFFLINE_FOR_NEW_STREAK,
+        watch_streak_medium_from: int = streak.MEDIUM_FROM_DEFAULT,
+        watch_streak_high_from: int = streak.HIGH_FROM_DEFAULT,
         use_hermes: bool = True,
         **v3_options,
     ):
@@ -122,6 +124,12 @@ class TwitchChannelPointsMiner(BaseMiner):
         watch_streak_min_offline_seconds = block.get(
             "watch_streak_min_offline_seconds", watch_streak_min_offline_seconds
         )
+        watch_streak_medium_from = block.get(
+            "watch_streak_medium_from", watch_streak_medium_from
+        )
+        watch_streak_high_from = block.get(
+            "watch_streak_high_from", watch_streak_high_from
+        )
         use_hermes = block.get("use_hermes", use_hermes)
         priority = block.get("priority", priority)
         if not isinstance(username, str) or username.strip() in (
@@ -140,6 +148,10 @@ class TwitchChannelPointsMiner(BaseMiner):
         )
         self.watch_streak_min_offline_seconds = (
             normalize_watch_streak_min_offline_seconds(watch_streak_min_offline_seconds)
+        )
+        self.watch_streak_medium_from = max(1, int(watch_streak_medium_from))
+        self.watch_streak_high_from = max(
+            self.watch_streak_medium_from, int(watch_streak_high_from)
         )
         self.use_hermes = bool(use_hermes)
         self.requested_priority = (
@@ -190,6 +202,8 @@ class TwitchChannelPointsMiner(BaseMiner):
         streak.configure(
             max_parallel=self.watch_streak_max_parallel,
             min_gap_seconds=self.watch_streak_min_offline_seconds,
+            medium_from=self.watch_streak_medium_from,
+            high_from=self.watch_streak_high_from,
             requested_priority=self._as_list(priority),
             cache=self.watch_streak_cache,
             missed_path=os.path.join(

@@ -140,6 +140,8 @@ ERANIO_KEYS = (
     "auto_discover_drops",
     "watch_streak_max_parallel",
     "watch_streak_min_offline_seconds",
+    "watch_streak_medium_from",
+    "watch_streak_high_from",
     "priority",
     "watch_only_drops",
     "stop_watch_when_drops_completed",

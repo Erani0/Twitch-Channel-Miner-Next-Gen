@@ -564,29 +564,10 @@ def measure_credit(views, now):
     )
 
 
-def _streak_situation(streamers, pick_login, now):
+def _streak_situation(streamers, pick_login, now, flag=None, name=None):
     from TwitchChannelPointsMiner.eranio import streak
 
-    if not streak.STATE.configured:
-        return False, False
-    online = {
-        getattr(s, "username", "")
-        for s in streamers or []
-        if getattr(s, "is_online", False) is True
-    }
-    open_tracks = [
-        t
-        for login, t in streak.STATE.tracks.items()
-        if login in online
-        and login != pick_login
-        and not t.done
-        and not t.gave_up
-    ]
-    urgent = any(
-        t.expires_at is not None and t.expires_at - now <= streak.URGENT_EXPIRY_SECONDS
-        for t in open_tracks
-    )
-    return bool(open_tracks), urgent
+    return streak.pause_situation(streamers, pick_login, now, flag, name)
 
 
 def heal_badge(twitch, views, streamers, now):
@@ -599,7 +580,13 @@ def heal_badge(twitch, views, streamers, now):
         and getattr(s, "is_watching", False) is True
         for s in streamers or []
     )
-    streaks_open, urgent = _streak_situation(streamers, login, now)
+    situation = _streak_situation(
+        streamers,
+        login,
+        now,
+        getattr(view, "channel_badge", None) if view is not None else None,
+        getattr(view, "name", None) if view is not None else None,
+    )
 
     def reopen(name):
         watchers = getattr(twitch, "stream_segment_watchers", None) or {}
@@ -607,7 +594,17 @@ def heal_badge(twitch, views, streamers, now):
         if watcher is not None:
             watcher.restart_session()
 
-    badge_heal.tick(view, login, watching, now, streaks_open, urgent, reopen)
+    badge_heal.tick(
+        view,
+        login,
+        watching,
+        now,
+        situation.open,
+        situation.urgent,
+        reopen,
+        due=situation.due,
+        high=situation.high,
+    )
     if badge_heal.take_news():
         STATE.dirty = True
     if view is not None and getattr(view, "badge_stage", 0) in (1, 2) and view.channels:

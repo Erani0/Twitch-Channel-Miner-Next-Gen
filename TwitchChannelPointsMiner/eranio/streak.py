@@ -49,6 +49,19 @@ GAVE_UP_CHECK_SECONDS = 15 * 60
 # A channel that has been live this long may end its stream soon: it comes
 # before fresh streams (after protections and expiring streaks).
 LONG_LIVE_SECONDS = 3 * 3600
+MEDIUM_FROM_DEFAULT = 50
+HIGH_FROM_DEFAULT = 100
+# A running place of a short streak is only taken over by a medium one when it
+# has run less than this long.
+TAKE_OVER_MAX_MINUTES = 5
+# While a channel badge is watched alone an open streak breaks that for its few
+# minutes: a high one at once, a medium one after this much live time of its
+# channel, a small one (or one that is about to expire) later, so that several
+# open streaks share one break. Streams of channels with a streak last two
+# hours at least in nine of ten cases (own logs), so the small ones wait 90.
+MEDIUM_WAIT_SECONDS = 15 * 60
+SMALL_WAIT_SECONDS = 90 * 60
+BREAK_SECONDS = 15 * 60
 
 
 def parse_timestamp(value):
@@ -202,6 +215,8 @@ class Track:
     base_gave_up: bool = False
     flag_unverified: bool = False
     check_running: bool = False
+    seen_suspended: bool = False
+    displaced: bool = False
 
     def watched_minutes(self):
         return self.carried_minutes + self.last_stream_minutes
@@ -234,6 +249,10 @@ class StreakState:
         self.last_filled = set()
         self.startup_claims = set()
         self.last_apply_at = None
+        self.medium_from = MEDIUM_FROM_DEFAULT
+        self.high_from = HIGH_FROM_DEFAULT
+        self.badge_tight = False
+        self.tight_logged = set()
         self.background = False
         self.lock = threading.RLock()
 
@@ -249,8 +268,12 @@ def configure(
     missed_path=None,
     known_length=None,
     lend_drop_slot=False,
+    medium_from=MEDIUM_FROM_DEFAULT,
+    high_from=HIGH_FROM_DEFAULT,
 ):
     STATE.reset()
+    STATE.medium_from = max(1, int(medium_from))
+    STATE.high_from = max(STATE.medium_from, int(high_from))
     STATE.max_parallel = max_parallel
     STATE.lend_drop_slot = bool(lend_drop_slot)
     STATE.min_gap_seconds = max(0, int(min_gap_seconds))
@@ -641,6 +664,10 @@ def _take_over(streamer, track, now, created, milestone, failure):
     track.value = milestone.value
     track.expires_at = milestone.expires_at
     if milestone.value is not None:
+        STATE.known_length[track.login] = max(0, int(milestone.value))
+    if milestone.state == "SUSPENDED":
+        track.seen_suspended = True
+    if milestone.value is not None:
         from TwitchChannelPointsMiner.eranio import streak_history
 
         streak_history.record(streamer, max(0, int(milestone.value)), now)
@@ -653,8 +680,10 @@ def _take_over(streamer, track, now, created, milestone, failure):
         and milestone.achievement_at >= track.logical_start
     ) or (milestone.value is not None and milestone.value > track.baseline_value)
     if milestone.state == "ACTIVE":
-        # A suspended streak that is active again was guarded by this stream.
-        advanced = advanced or was_guard
+        # A suspended streak that is active again was guarded by this stream,
+        # but only if it was seen suspended in this stream: active already at
+        # the start (guarded by a clip or a VOD) proves nothing for it.
+        advanced = advanced or (was_guard and track.seen_suspended)
         _clear_next_stream(track.login)
     if advanced:
         mark_done(streamer, track, now, "Twitch-Abfrage", milestone.value)
@@ -835,16 +864,30 @@ def is_pending(streamer, now=None):
         return not track.done and not track.gave_up
 
 
+def streak_value(login, track):
+    if track is not None and track.value is not None:
+        return track.value
+    return STATE.known_length.get(login)
+
+
+def tier_of(value):
+    """0 = high, 1 = medium, 2 = small or unknown."""
+    if value is None or STATE.length_order == "asc":
+        # "Shortest first" is an explicit choice of the user: no stages then.
+        return 2
+    if value >= STATE.high_from:
+        return 0
+    if value >= STATE.medium_from:
+        return 1
+    return 2
+
+
 def ordering_key(snapshot, index, base_rank, now):
     login = snapshot[index].username
     track = STATE.tracks.get(login)
     expires = track.expires_at if track is not None else None
     urgent = expires is not None and expires - now <= URGENT_EXPIRY_SECONDS
-    value = None
-    if track is not None and track.value is not None:
-        value = track.value
-    elif login in STATE.known_length:
-        value = STATE.known_length[login]
+    value = streak_value(login, track)
     if STATE.length_order == "asc":
         length_key = (value in (None, 0), value or 0)
     else:
@@ -852,7 +895,15 @@ def ordering_key(snapshot, index, base_rank, now):
         length_key = (value in (None, 0), -(value or 0))
     guard = (track is not None and track.guard) or _next_stream_guard(login)
     sticky = is_sticky(login, track)
+    tier = tier_of(value)
+    if sticky and tier == 2 and (
+        track.displaced or track.round_slot_minutes() >= TAKE_OVER_MAX_MINUTES
+    ):
+        # A small streak that has run a while is only taken over by a high
+        # one; one that was taken over before is not moved again by medium ones.
+        tier = 1
     return (
+        tier,
         0 if sticky else 1,
         0 if guard else 1,
         0 if urgent else 1,
@@ -1020,14 +1071,24 @@ def apply(
             STATE.last_served = set()
             return drop_holders[:1]
         if heal == "pause" and pending:
-            STATE.last_served = {snapshot[i].username for i in pending[:2]}
-            return pending[:2]
+            during_break = pending
+            if STATE.badge_tight:
+                during_break = [
+                    i
+                    for i in pending
+                    if tier_of(streak_value(snapshot[i].username, STATE.tracks.get(snapshot[i].username)))
+                    < 2
+                ]
+            during_break = during_break[:2]
+            STATE.last_served = {snapshot[i].username for i in during_break}
+            return during_break
         if STATE.max_parallel is None:
             streak_slots = max(0, streams_watched - len(drop_holders))
         else:
             streak_slots = STATE.max_parallel
         served = pending[:streak_slots]
         unserved = pending[streak_slots:]
+        mark_displaced(snapshot, served, now)
         loan = update_loan(
             snapshot,
             pending,
@@ -1068,6 +1129,121 @@ def apply(
                 snapshot, result, fillers, pending_set, streams_watched
             )
         return result
+
+
+def mark_displaced(snapshot, served, now):
+    """A place that was served last round and is given to a channel with a
+    higher streak is noted once; the channel comes back when places free up
+    and its watched minutes stay counted."""
+    tiers = {
+        snapshot[i].username: tier_of(
+            streak_value(snapshot[i].username, STATE.tracks.get(snapshot[i].username))
+        )
+        for i in served
+    }
+    if not tiers:
+        return
+    best = min(tiers.values())
+    for login in STATE.last_served:
+        track = STATE.tracks.get(login)
+        if (
+            track is None
+            or login in tiers
+            or track.done
+            or track.gave_up
+            or track.displaced
+        ):
+            continue
+        own = tier_of(streak_value(login, track))
+        if own > best:
+            track.displaced = True
+            logger.info(
+                "Streak bei %s (%s) wartet, ein Kanal mit höherer Serie geht vor",
+                login,
+                streak_value(login, track) if streak_value(login, track) is not None else "?",
+            )
+
+
+@dataclass
+class PauseSituation:
+    open: bool = False
+    urgent: bool = False
+    due: bool = False
+    high: bool = False
+    tight: bool = False
+
+
+def badge_is_tight(flag):
+    if flag is None:
+        return False
+    if getattr(flag, "tight", False) is True:
+        return True
+    buffer = getattr(flag, "buffer", None)
+    return buffer is not None and buffer < BREAK_SECONDS / 60
+
+
+def pause_situation(streamers, pick_login, now, flag=None, view_name=None):
+    """What the open streaks ask of a channel badge that is watched alone:
+    whether a break is due now (a high one at once, a medium one after 15
+    minutes of live time, small ones or ones about to expire later and then
+    together), and whether the badge is so tight that only streaks from
+    ``medium_from`` may break it."""
+    result = PauseSituation()
+    tight = badge_is_tight(flag)
+    STATE.badge_tight = tight
+    if not STATE.configured:
+        return result
+    online = {
+        getattr(s, "username", ""): s
+        for s in streamers or []
+        if getattr(s, "is_online", False) is True and streak_enabled(s)
+    }
+    held_back = []
+    for login, streamer in online.items():
+        track = STATE.tracks.get(login)
+        if track is None or login == pick_login or track.done or track.gave_up:
+            continue
+        value = streak_value(login, track)
+        tier = tier_of(value)
+        if tight and tier == 2:
+            held_back.append(login)
+            continue
+        urgent = (
+            track.expires_at is not None
+            and track.expires_at - now <= URGENT_EXPIRY_SECONDS
+        )
+        # After a restart "online_at" is only the moment the miner noticed the
+        # channel; the start of the stream may be hours earlier.
+        starts = [
+            value
+            for value in (getattr(streamer, "online_at", 0), track.logical_start)
+            if isinstance(value, (int, float)) and value > 0
+        ]
+        started = min(starts) if starts else now
+        age = now - started
+        if tier == 0 or tight:
+            wait = 0
+        elif tier == 1 or urgent:
+            wait = MEDIUM_WAIT_SECONDS
+        else:
+            wait = SMALL_WAIT_SECONDS
+        result.open = True
+        result.urgent = result.urgent or urgent
+        if age >= wait:
+            result.due = True
+        if tier == 0:
+            result.high = True
+    result.tight = tight
+    if tight and held_back and view_name not in STATE.tight_logged:
+        STATE.tight_logged.add(view_name)
+        logger.info(
+            "Kanal-Abzeichen %s ist zeitlich knapp: nur Streaks ab %d unterbrechen es, "
+            "kleinere warten (%s)",
+            view_name or "",
+            STATE.medium_from,
+            ", ".join(sorted(held_back)),
+        )
+    return result
 
 
 def fill_free_slots(snapshot, result, fillers, pending_set, streams_watched):

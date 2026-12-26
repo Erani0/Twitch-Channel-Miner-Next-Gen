@@ -5,9 +5,13 @@ channel beside it the minutes come only now and then, whatever is opened last
 (measured 2026-12-25), alone they come one per minute. So:
 
 1. the badge channel is watched alone for ``SINGLE_MIN_SECONDS``,
-2. then open streaks take both places for at most ``PAUSE_SECONDS``. A streak
-   that would expire may have its break after ``URGENT_MIN_SECONDS``. There is
-   no break when the badge needs at most ``NEAR_DONE_MINUTES`` more,
+2. then open streaks take both places for at most ``PAUSE_SECONDS``. When the
+   break starts is decided by ``streak.pause_situation`` (a high streak at
+   once, a medium one after 15 minutes of live time, small ones later and
+   together). Without that decision the old rule stays: after
+   ``SINGLE_MIN_SECONDS``, a streak that would expire after
+   ``URGENT_MIN_SECONDS``. There is no break when the badge needs at most
+   ``NEAR_DONE_MINUTES`` more,
 3. the minutes are read about every three minutes
    (``DropChannelCampaignsProgress`` for that channel only). Without a new one
    for ``STALL_SECONDS`` the channel is opened again, after ``GIVE_UP_SECONDS``
@@ -33,6 +37,8 @@ URGENT_MIN_SECONDS = 20 * 60
 GIVE_UP_SECONDS = 25 * 60
 DEFER_SECONDS = 2 * 3600
 NEAR_DONE_MINUTES = 15
+MIN_ALONE_SECONDS = 10 * 60
+HIGH_MIN_ALONE_SECONDS = 2 * 60
 BACKOFF_START_SECONDS = 30 * 60
 BACKOFF_MAX_SECONDS = 4 * 3600
 RETIRE_SECONDS = 6 * 3600
@@ -145,7 +151,17 @@ def _clear(now):
     STATE.last_tick = now
 
 
-def tick(view, login, watching, now, streaks_open=False, urgent=False, reopen=None):
+def tick(
+    view,
+    login,
+    watching,
+    now,
+    streaks_open=False,
+    urgent=False,
+    reopen=None,
+    due=None,
+    high=False,
+):
     """One step per published round. ``view`` is the picked campaign or None."""
     with STATE.lock:
         STATE.now = now
@@ -213,7 +229,15 @@ def tick(view, login, watching, now, streaks_open=False, urgent=False, reopen=No
         ):
             return
         alone = now - STATE.resume_at
-        if alone >= SINGLE_MIN_SECONDS or (urgent and alone >= URGENT_MIN_SECONDS):
+        if due is not None:
+            start = due is True and alone >= (
+                HIGH_MIN_ALONE_SECONDS if high else MIN_ALONE_SECONDS
+            )
+        else:
+            start = alone >= SINGLE_MIN_SECONDS or (
+                urgent and alone >= URGENT_MIN_SECONDS
+            )
+        if start:
             STATE.phase = PAUSE
             STATE.phase_at = now
             _log("%s: Pause für offene Serien", login)

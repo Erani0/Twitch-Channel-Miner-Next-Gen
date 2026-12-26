@@ -63,6 +63,8 @@ ERANIO_SPEC = {
     "auto_discover_drops": ("bool", False),
     "watch_streak_max_parallel": ("int", 1, 20, None),
     "watch_streak_min_offline_seconds": ("int", 0, 604800, 1800),
+    "watch_streak_medium_from": ("int", 1, 100000, 50),
+    "watch_streak_high_from": ("int", 1, 100000, 100),
     "priority": ("enumlist", "Priority", ["ORDER"]),
     "storage": ("choice", ("sqlite", "json", "both"), "sqlite"),
     "show_logs": ("bool", False),
